@@ -1,87 +1,135 @@
-# Particle Generation and Simulation Toolkit
+# Scalable-3D-particle-synthesis: A high-performance, GPU-accelerated framework for fast and scalable 3D particle generation.
 
-This repository contains a Python toolkit for particle generation and particle-system simulation with support for multiple computation backends (NumPy and JAX). The codebase is split into two main pipelines: generation of particle coordinates and assemblies (`particles_generation`), and dynamic simulation of particles using generated data (`particles_simulation`). The project also includes Jupyter notebooks and example data for Particle Angular Analysis (PAA).
+This repository provides a Python toolkit for particle generation and particle-system simulation. It currently supports two backends, NumPy and JAX, and splits the workflow into two independent packages:
 
-Key features
-- Backend-agnostic implementation with `numpy` and optional `jax` acceleration.
-- Separate generation and simulation modules for modular use and comparison.
-- Example scripts and visualization utilities to reproduce results and inspect outputs.
-- Workflow note: before generating virtual particles from existing particles, perform principal-axis rotation in PAA first.
+- `particles_generation` for generating particle coordinates and assemblies.
+- `particles_simulation` for simulating particles from prepared inputs.
 
-Repository overview (important paths)
-- `PAA`: Jupyter notebook and example data for Particle Angular Analysis. See [PAA/PAA.ipynb](PAA/PAA.ipynb).
-- `particles_generation`: generation utilities and scripts (see [particles_generation/scripts](particles_generation/scripts)).
-- `particles_simulation`: simulation utilities and scripts (see [particles_simulation/scripts](particles_simulation/scripts)).
-- `pyproject.toml`: project metadata and dependencies.
-- `LICENSE`: project license at the repository root.
+The repo also includes visualization scripts, a Particle Angular Analysis notebook, sample inputs, and saved results.
 
-Example data and results directories
-- Generation outputs: [particles_generation/results](particles_generation/results)
-- Simulation outputs: [particles_simulation/results](particles_simulation/results)
+## Highlights
 
-Install & Quick Start
-1. From the repository root (optionally in a virtual environment):
+- Two backends: `numpy` and optional `jax`.
+- Two generation modes: `fibonacci` and `normal`.
+- Two simulation modes: standard and sampling-based.
+- Example scripts for reproducible runs and visual inspection.
+
+## Project Layout
+
+- [src/particles_generation](src/particles_generation) contains the generation package.
+- [src/particles_simulation](src/particles_simulation) contains the simulation package.
+- [scripts/generation/basic_usage.py](scripts/generation/basic_usage.py) is the generation example entry point.
+- [scripts/simulation/basic_usage.py](scripts/simulation/basic_usage.py) is the simulation example entry point.
+- [scripts/PAA.ipynb](scripts/PAA.ipynb) contains the PAA notebook.
+- [data](data) stores input data used by the scripts.
+- [results](results) stores generated outputs.
+- [img](img) stores figures used in this README.
+
+## Installation
+
+From the repository root:
 
 ```bash
 pip install -e .
 ```
 
-2. If you plan to use the `jax` backend with GPU support, follow JAX's official installation guide for the appropriate CUDA/CUDNN combinations. CPU-only usage works with the CPU builds.
+If you want to use the JAX backend, install the appropriate JAX build for your platform. CPU-only usage works with the standard CPU packages.
 
-Running examples
-- Generation example (module form):
+## Usage
 
-```bash
-python -m particles_generation.scripts.basic_usage
-# if the script supports a backend flag:
-python -m particles_generation.scripts.basic_usage --backend jax
-```
+### Generation
 
-- Simulation example:
+Run the generation example with the default JAX backend and Fibonacci sampling:
 
 ```bash
-python -m particles_simulation.scripts.basic_usage
+python scripts/generation/basic_usage.py
 ```
 
-Visualization & Notebooks
-- Open and run [PAA/PAA.ipynb](PAA/PAA.ipynb) to explore the PAA workflow and visual examples.
-- Visualization scripts are available in both modules, for example [particles_generation/scripts/visualizer_fibonacci_sampling.py](particles_generation/scripts/visualizer_fibonacci_sampling.py) and [particles_simulation/scripts/visualizer.py](particles_simulation/scripts/visualizer.py).
+Common options:
 
-Figures
+```bash
+python scripts/generation/basic_usage.py --backend numpy
+python scripts/generation/basic_usage.py --backend jax --sampling normal
+python scripts/generation/basic_usage.py --resampling_points 1000 --sampling_points 316 --max_degree 15
+```
 
-- FSHT time cost vs. number of particles N:
+Main arguments:
+
+- `--backend`: `jax` or `numpy`.
+- `--sampling`: `fibonacci` or `normal`.
+- `--resampling_points`: number of resampling points for FSHT.
+- `--sampling_points`: number of sampling points for ISHT.
+- `--max_degree`: maximum spherical-harmonic degree for FSHT.
+- `--l_generation`: maximum spherical-harmonic degree for particle generation.
+- `--num_generation_particles`: number of particles to generate.
+- `--input_folder`: intermediate input folder, default `./data/generation`.
+- `--output_folder`: output folder, default `./results/generation`.
+
+### Simulation
+
+Run the simulation example with the default JAX backend:
+
+```bash
+python scripts/simulation/basic_usage.py
+```
+
+Sampling-based simulation:
+
+```bash
+python scripts/simulation/basic_usage.py --sampling
+```
+
+Main arguments:
+
+- `--backend`: `jax` or `numpy`.
+- `--sampling`: enable the sampling-based simulator.
+- `--resampling_points`: number of resampling points for FSHT.
+- `--sampling_points`: number of sampling points for ISHT.
+- `--max_degree`: maximum spherical-harmonic degree for FSHT.
+- `--input_folder`: intermediate input folder, default `./data/simulation`.
+- `--output_folder`: output folder, default `./results/simulation`.
+
+## Visualization
+
+- [scripts/generation/visualizer_fibonacci.py](scripts/generation/visualizer_fibonacci.py)
+- [scripts/generation/visualizer_normal.py](scripts/generation/visualizer_normal.py)
+- [scripts/simulation/visualizer.py](scripts/simulation/visualizer.py)
+- [scripts/simulation/visualizer_sampling.py](scripts/simulation/visualizer_sampling.py)
+
+Visualizer controls:
+
+- Use the left and right arrow keys to switch particle order.
+- Use the up and down arrow keys to toggle whether the original particle and the simulated/generated particle are centered or aligned.
+
+## Example Outputs
+
+Example outputs are stored under [results/generation](results/generation) and [results/simulation](results/simulation).
+
+## Figures
+
+FSHT time cost vs. number of particles N:
 
 <img src="img/SH-time-cost-N.png" alt="FSHT time cost vs N" width="600"/>
 
-- FSHT time cost vs. resampling points Np:
+FSHT time cost vs. resampling points Np:
 
 <img src="img/SH-time-cost-Np.png" alt="FSHT time cost vs Np" width="600"/>
 
-- FSHT time cost vs. max degree L:
+FSHT time cost vs. max degree L:
 
 <img src="img/SH-time-cost-l.png" alt="FSHT time cost vs L" width="600"/>
 
-- Reconstruction result example:
+Reconstruction result example:
 
 <img src="img/reconstruction-view.png" alt="Reconstruction result" width="600"/>
 
-- Generated particles example:
+Generated particles example:
 
 <img src="img/generated-particles-view.png" alt="Generated particles" width="600"/>
 
-Visualizer controls
-- In the visualizer interface, use the left/right arrow keys to switch particle order (index).
-- Use the up/down arrow keys to toggle whether the original particle and the simulated/generated particle are centered/aligned.
+## Notes
 
-Data and results
-- Example generation outputs are stored under [particles_generation/results](particles_generation/results).
-- Simulation outputs are under [particles_simulation/results](particles_simulation/results).
-
-Contributing
-- Issues and pull requests are welcome. Please open an issue describing planned changes before submitting larger PRs.
-
-License
-- This project is licensed under the terms in the repository root [LICENSE](LICENSE).
-
-Support
-- For questions or help running the code, please open an issue in this repository or inspect the example scripts for usage details.
+- The generation and simulation pipelines are now separate, so use the matching script for the task you want to run.
+- The top-level package exposed by editable install is based on the `src` layout and can be imported after `pip install -e .`.
+- When generating virtual particles from existing particles, always use [scripts/PAA.ipynb](scripts/PAA.ipynb) to rotate the principal axes of the original particles first; this project currently only supports `.obj` files as the original input format.
+- The project is licensed under the repository root [LICENSE](LICENSE).
