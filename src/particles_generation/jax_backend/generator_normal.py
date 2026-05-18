@@ -57,13 +57,19 @@ class JaxParticlesGeneratorNormal:
         return theta_grid, phi_grid
     
     def sampling_theta_phi_grid(self):
-        """生成采样网格"""
-        p = np.arange(0, self.Mc)
-        cos_theta = ((self.dc / 2) - p) / (self.dc / 2)
-        theta_grid = jnp.arccos(cos_theta)
+        """
+        生成角度均分采样网格 (Equirectangular Grid)
+        theta: 从 0 到 pi 均匀分布
+        phi: 从 0 到 2pi 均匀分布
+        """
+        # theta 在 [0, pi] 之间均匀取 Mc 个点
+        # 使用 endpoint=True 包含 0 和 pi 两个极点
+        theta_grid = jnp.linspace(0, jnp.pi, self.Mc)
 
-        pp = np.arange(1, self.Nc + 1)
-        phi_grid = 2 * jnp.pi * pp / self.Nc
+        # phi 在 [0, 2pi] 之间均匀取 Nc 个点
+        # 通常建议使用 endpoint=False，因为 0 和 2pi 在球面上是重合的
+        phi_grid = jnp.linspace(0, 2 * jnp.pi, self.Nc, endpoint=False)
+        
         return theta_grid, phi_grid
     
 
