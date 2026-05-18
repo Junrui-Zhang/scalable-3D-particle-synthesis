@@ -1,4 +1,4 @@
-from .factory import get_simulator
+from .factory import get_generator
 
 
 __title__ = "3D Particles Generator"
@@ -15,5 +15,5 @@ __all__ = [
     "__email__",
     "__license__",
     "__copyright__",
-    "get_simulator",
+    "get_generator",
 ]

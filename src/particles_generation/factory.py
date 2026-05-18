@@ -1,4 +1,4 @@
-def get_simulator(backend="jax", sampling_method="fibonacci", **kwargs):
+def get_generator(backend="jax", sampling_method="fibonacci", **kwargs):
     """
     获取指定后端的风场模拟器
     

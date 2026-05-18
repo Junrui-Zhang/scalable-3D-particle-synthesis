@@ -16,14 +16,16 @@ class AggregateVisualizer:
         self,
         index=1,
         display_mode=1,
-        reconstructed_path="particles_generation/results/re_coor_normal_sampling/re_coor.npy",
-        faces_dir="particles_generation/results/re_coor_normal_sampling",
+        reconstructed_path="results/simulation/re_coor_sampling/re_coor.npy",
+        faces_dir="results/simulation/re_coor_sampling",
+        obj_dir="data/simulation",
         y_offset=20.0
     ):
         self.i = index
         self.display_mode = display_mode
         self.reconstructed_path = reconstructed_path
         self.faces_dir = faces_dir
+        self.obj_dir = obj_dir
         self.y_offset = y_offset
 
         self.re_coor = None
@@ -59,6 +61,18 @@ class AggregateVisualizer:
 
         return mesh, r
 
+    def load_raw_mesh(self):
+        mesh = pv.read(f"{self.obj_dir}/{self.i + 1}.obj")
+
+        center = mesh.points.mean(axis=0)
+        mesh.points -= center
+
+        if self.display_mode == 2:
+            # 偏移模式：原始骨料向y负方向偏移
+            mesh.points[:, 1] -= self.y_offset
+
+        return mesh
+
     # =========================
     # Rendering
     # =========================
@@ -67,8 +81,21 @@ class AggregateVisualizer:
         # 背景单色
         self.plotter.set_background("white")
 
+        mesh_raw = self.load_raw_mesh()
         mesh_re, r = self.load_reconstructed_mesh()
         
+
+        # 添加光照和材质
+        self.plotter.add_mesh(
+            mesh_raw,
+            color="lightgray",
+            opacity=1,
+            show_edges=False,
+            label="Measured aggregate",
+            lighting=True,
+            specular=0.8,
+            specular_power=30
+        )
 
 
         # 定义色条参数
