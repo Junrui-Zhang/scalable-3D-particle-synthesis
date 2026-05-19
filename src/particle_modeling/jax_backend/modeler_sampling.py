@@ -166,7 +166,7 @@ class JaxParticleModelerSampling:
         # 6. 自动阶数截断
         # 使用 lz[2] 即 z_heights
         n_exceed = JaxAlgorithm.find_n_exceed(
-            pairs_init, sh_coeffs_all, self.qiuxieji, lz=lz[2] * 1.1
+            pairs_init, sh_coeffs_all, self.qiuxieji, lz=lz[2] * 1.05
         )
         n_max = int(jnp.max(n_exceed))
         print(f"Max degree determined by truncation: {n_max}")

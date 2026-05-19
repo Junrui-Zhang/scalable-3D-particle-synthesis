@@ -49,7 +49,9 @@ Common options:
 
 ```bash
 python scripts/generation/basic_usage.py --backend numpy
+
 python scripts/generation/basic_usage.py --backend jax --sampling normal
+
 python scripts/generation/basic_usage.py --resampling_points 1000 --sampling_points 316 --max_degree 15
 ```
 

@@ -31,7 +31,7 @@ def main():
     arg_parser.add_argument(
         "--resampling_points",
         type=int,
-        default=1500,
+        default=1000,
         help="Number of resampling points for FSHT (default: 1000)",
     )
     arg_parser.add_argument(

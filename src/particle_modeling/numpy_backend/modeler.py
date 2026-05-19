@@ -118,7 +118,7 @@ class NumPyParticleModeler:
         print(f"SH coefficients computed total time: {t_SH_total:.2f}s")
 
 
-        n_exceed = NumPyAlgorithm.find_n_exceed_numpy(pairs, sh_coeffs, self.qiuxieji, lz=lz[2] * 1.1)
+        n_exceed = NumPyAlgorithm.find_n_exceed_numpy(pairs, sh_coeffs, self.qiuxieji, lz=lz[2] * 1.05)
         print(n_exceed)
         sh_coeffs = NumPyAlgorithm.sh_coeffs_opt_numpy(sh_coeffs, n_exceed)
 
