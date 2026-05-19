@@ -1,7 +1,7 @@
-from .factory import get_simulator
+from .factory import get_modeler
 
 
-__title__ = "3D Particles Simulation"
+__title__ = "3D Particles Modeling"
 __version__ = "0.1.0"
 __author__ = "Junrui Zhang"
 __email__ = "jrzhang@tongji.edu.cn"
@@ -15,5 +15,5 @@ __all__ = [
     "__email__",
     "__license__",
     "__copyright__",
-    "get_simulator",
+    "get_modeler",
 ]

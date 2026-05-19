@@ -16,9 +16,9 @@ class AggregateVisualizer:
         self,
         index=1,
         display_mode=1,
-        reconstructed_path="results/simulation/re_coor/re_coor.npy",
-        faces_dir="results/simulation/re_coor",
-        obj_dir="data/simulation",
+        reconstructed_path="results/modeling/re_coor_sampling/re_coor.npy",
+        faces_dir="results/modeling/re_coor_sampling",
+        obj_dir="data/modeling",
         y_offset=20.0
     ):
         self.i = index
@@ -41,9 +41,9 @@ class AggregateVisualizer:
             self.num_aggregates = self.re_coor.shape[0]
 
     def load_reconstructed_mesh(self):
-        vertices = self.re_coor[self.i][:, :3].copy()
-        r = self.re_coor[self.i][:, 3].copy()
-        faces = np.load(f"{self.faces_dir}/faces_{self.i + 1}.npy")
+        vertices = self.re_coor[self.i, :, :3].copy()
+        r = self.re_coor[self.i, :, 3].copy()
+        faces = np.load(f"{self.faces_dir}/faces.npy")
 
         faces_flat = np.hstack(
             np.column_stack([

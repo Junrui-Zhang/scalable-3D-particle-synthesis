@@ -5,22 +5,18 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 from scipy.special import lpmv
-from scipy.spatial import ConvexHull
 from .algorithm import JaxAlgorithm
 
-class JaxParticlesGeneratorFibonacci:
+class JaxParticleModeler:
     """
     颗粒球谐变换模拟器
     整合了数据读取、KDTree重采样、SH系数计算、自动阶数截断及坐标重构
     """
 
-    def __init__(self, resampling_num=500, max_degree=39, sampling_num=500, l_generation=11,num_generation_particles=500, folder="data_obj", output_dir="results"):
-
+    def __init__(self, resampling_num=500, max_degree=39, sampling_num=500, folder="data_obj", output_dir="results"):
         self.N = resampling_num
         self.l = max_degree
         self.Nc = sampling_num
-        self.l_generation = l_generation
-        self.num_generation_particles = num_generation_particles
         self.folder = folder
         self.output_dir = output_dir
         
@@ -43,7 +39,7 @@ class JaxParticlesGeneratorFibonacci:
         ])
         
         # 确保输出目录存在
-        os.makedirs(os.path.join(self.output_dir, "re_coor_fibonacci_sampling"), exist_ok=True)
+        os.makedirs(os.path.join(self.output_dir, "re_coor"), exist_ok=True)
 
     def build_theta_phi_grid(self):
         """生成采样网格"""
@@ -55,31 +51,15 @@ class JaxParticlesGeneratorFibonacci:
         phi_grid = 2 * jnp.pi * pp / self.N
         return theta_grid, phi_grid
     
-    def sampling_fibonacci_grid(self) -> jnp.ndarray:
-        """使用斐波那契螺旋算法生成均匀分布的球坐标网格 (模板)"""
-        Nc_real = self.Nc**2 # 斐波那契采样通常需要更多点以确保覆盖度
-        indices = jnp.arange(Nc_real)
-        phi_inv = (jnp.sqrt(5.0) - 1.0) / 2.0
-        
-        cos_theta = 1.0 - 2.0 * indices / (Nc_real - 1)
-        theta = jnp.arccos(jnp.clip(cos_theta, -1.0, 1.0))
-        phi = 2.0 * jnp.pi * (phi_inv * indices % 1.0)
-        
-        # 组合成 (num_points, 2) 并扩展出 batch 维度 (1, num_points, 2) 供外层函数使用
-        return theta, phi
+    def sampling_theta_phi_grid(self):
+        """生成采样网格"""
+        p = np.arange(0, self.Mc)
+        cos_theta = ((self.dc / 2) - p) / (self.dc / 2)
+        theta_grid = jnp.arccos(cos_theta)
 
-    def _generate_fibonacci_triangulation_faces(self, theta, phi) -> np.ndarray:
-        """基于网格点生成标准球面三角剖分面 (凸包算法)"""
-        print(">> Computing spherical triangulation faces...")
-        # 取出单层网格数据计算拓扑
-        x = np.sin(theta) * np.cos(phi)
-        y = np.sin(theta) * np.sin(phi)
-        z = np.cos(theta)
-        unit_pts = np.stack([x, y, z], axis=1)
-
-        # 凸包面即为表面三角网格
-        hull = ConvexHull(unit_pts)
-        return hull.simplices  # Shape: (num_faces, 3)
+        pp = np.arange(1, self.Nc + 1)
+        phi_grid = 2 * jnp.pi * pp / self.Nc
+        return theta_grid, phi_grid
 
     def precompute_legendre_scipy(self, theta_grid):
         """使用 SciPy 预计算初始网格的勒让德多项式"""
@@ -100,7 +80,8 @@ class JaxParticlesGeneratorFibonacci:
         start_time_all = time.time()
 
         # 2. 几何特征与坐标转换
-
+        # lz 包含 (z_tops, z_bottoms, z_heights)
+        lz = JaxAlgorithm.lz_solve(vertices)
         vertices_ball = JaxAlgorithm.trans_axis(vertices)
 
         # 3. 网格重采样
@@ -132,41 +113,50 @@ class JaxParticlesGeneratorFibonacci:
         sh_coeffs_all = jnp.concatenate(sh_coeffs_list, axis=0)
         print(f"SH coefficients computed. Time: {time.time() - t_sh_start:.2f}s")
 
-        n_max = self.l_generation
-
-
-        sh_coeffs_new = JaxAlgorithm.pca_analysis(
-            sh_coeffs_all, self.l_generation, self.num_generation_particles, n_components=28)
-        
-        theta_s, phi_s = self.sampling_fibonacci_grid()
+        # 6. 自动阶数截断
+        # 使用 lz[2] 即 z_heights
+        n_exceed = JaxAlgorithm.find_n_exceed(
+            pairs_init, sh_coeffs_all, self.qiuxieji, lz=lz[2] * 1.1
+        )
+        n_max = int(jnp.max(n_exceed))
+        print(f"Max degree determined by truncation: {n_max}")
 
         # 7. 根据新阶数重构 (JAX 勒让德计算)
+        batch_size_lg = 10
+        legendre_new_list = []
+        for i in range(0, Np, batch_size_lg):
+            lg_batch = JaxAlgorithm.legendre_jax(
+                vertices_ball[i:i + batch_size_lg, :, 0], n_max
+            ).block_until_ready()
+            legendre_new_list.append(lg_batch)
         
-        lg_s = JaxAlgorithm.legendre_jax(
-                theta_s, n_max
-            )
+        legendre_new = jnp.concatenate(legendre_new_list, axis=0)
+        print(legendre_new.shape)
+        sh_coeffs_opted = JaxAlgorithm.sh_coeffs_opt(sh_coeffs_all, n_exceed)
         
         # 8. 坐标重构
         pairs_new = jnp.array([[n, m] for n in range(n_max + 1) for m in range(-n, n + 1)])
-
         batch_size_re = 10
-        reconstructed_list = [] 
-        for i in range(0, self.num_generation_particles, batch_size_re):
-
-            sh_s = sh_coeffs_new[i:i + batch_size_re, :(n_max + 1)**2]
+        reconstructed_list = []
+        
+        for i in range(0, Np, batch_size_re):
+            theta_s = vertices_ball[i:i + batch_size_re, :, 0]
+            phi_s = vertices_ball[i:i + batch_size_re, :, 1]
+            lg_s = legendre_new[i:i + batch_size_re]
+            sh_s = sh_coeffs_opted[i:i + batch_size_re, :(n_max + 1)**2]
             
-            coords_batch = JaxAlgorithm.reshape_coordinates_fibonacci_sampling(
+            coords_batch = JaxAlgorithm.reshape_coordinates(
                 theta_s, phi_s, lg_s, sh_s, pairs_new
             )
             reconstructed_list.append(coords_batch)
             
         reconstructed_all = jnp.concatenate(reconstructed_list, axis=0).block_until_ready()
-        sampling_faces = self._generate_fibonacci_triangulation_faces(theta_s, phi_s)
-        # 9. 保存结果
-        save_path = os.path.join(self.output_dir, "re_coor_fibonacci_sampling")
 
+        # 9. 保存结果
+        save_path = os.path.join(self.output_dir, "re_coor")
         np.save(f"{save_path}/re_coor.npy", np.array(reconstructed_all))
-        np.save(f"{save_path}/faces.npy", np.array(sampling_faces))
+        for idx, f in enumerate(faces):
+            np.save(f"{save_path}/faces_{idx + 1}.npy", np.array(f))
         
         print(f"Total time: {time.time() - start_time_all:.2f}s")
         print(f"Total processing completed. Results saved in {save_path}")

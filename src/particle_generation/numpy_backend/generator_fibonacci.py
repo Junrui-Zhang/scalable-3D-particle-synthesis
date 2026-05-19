@@ -7,7 +7,7 @@ from scipy.spatial import ConvexHull
 from .algorithm import NumPyAlgorithm
 
 
-class NumPyParticlesGeneratorFibonacci:
+class NumPyParticleGeneratorFibonacci:
     """
     spherical harmonics processing pipeline with timing
     """

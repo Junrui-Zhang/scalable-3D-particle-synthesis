@@ -1,11 +1,10 @@
-
 import os
 import time
 import argparse
 import logging
 
 import numpy as np
-from particles_simulation import get_simulator
+from particle_modeling import get_modeler
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
@@ -32,7 +31,7 @@ def main():
     arg_parser.add_argument(
         "--resampling_points",
         type=int,
-        default=1000,
+        default=1500,
         help="Number of resampling points for FSHT (default: 1000)",
     )
     arg_parser.add_argument(
@@ -50,13 +49,13 @@ def main():
     arg_parser.add_argument(
         "--input_folder",
         type=str,
-        default="./data/simulation",
+        default="./data/modeling",
         help="Folder to save intermediate data (default: data_obj)",
     )
     arg_parser.add_argument(
         "--output_folder",
         type=str,
-        default="./results/simulation",
+        default="./results/modeling",
         help="Folder to save output data (default: results)"
     )
 
@@ -70,7 +69,7 @@ def main():
     output_folder = args.output_folder
 
     logging.info(f"Using backend: {backend}")
-    simulator = get_simulator(backend=backend, sampling=sampling, resampling_num=p,  max_degree=L, sampling_num=pc, folder=input_folder, output_dir=output_folder)
+    simulator = get_modeler(backend=backend, sampling=sampling, resampling_num=p,  max_degree=L, sampling_num=pc, folder=input_folder, output_dir=output_folder)
 
     start_time = time.time()
     simulator.run()

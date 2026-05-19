@@ -9,4 +9,4 @@ requires-python = ">=3.8"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["particle_generation*", "particle_simulation*"]
+include = ["particle_generation*", "particle_modeling*"]

@@ -5,7 +5,7 @@ import argparse
 import logging
 
 import numpy as np
-from particles_generation import get_generator
+from particle_generation import get_generator
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"

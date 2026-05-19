@@ -5,9 +5,10 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 from scipy.special import lpmv
+from scipy.spatial import ConvexHull
 from .algorithm import JaxAlgorithm
 
-class JaxParticlesSimulator:
+class JaxParticleModelerSampling:
     """
     颗粒球谐变换模拟器
     整合了数据读取、KDTree重采样、SH系数计算、自动阶数截断及坐标重构
@@ -23,6 +24,7 @@ class JaxParticlesSimulator:
         # 网格参数
         self.M = self.N + 2
         self.d = self.M - 1
+
         self.Mc = self.Nc + 2
         self.dc = self.Mc - 1
 
@@ -39,7 +41,7 @@ class JaxParticlesSimulator:
         ])
         
         # 确保输出目录存在
-        os.makedirs(os.path.join(self.output_dir, "re_coor"), exist_ok=True)
+        os.makedirs(os.path.join(self.output_dir, "re_coor_sampling"), exist_ok=True)
 
     def build_theta_phi_grid(self):
         """生成采样网格"""
@@ -53,17 +55,64 @@ class JaxParticlesSimulator:
     
     def sampling_theta_phi_grid(self):
         """生成采样网格"""
-        p = np.arange(0, self.Mc)
-        cos_theta = ((self.dc / 2) - p) / (self.dc / 2)
-        theta_grid = jnp.arccos(cos_theta)
+        """
+        生成角度均分采样网格 (Equirectangular Grid)
+        theta: 从 0 到 pi 均匀分布
+        phi: 从 0 到 2pi 均匀分布
+        """
+        # theta 在 [0, pi] 之间均匀取 Mc 个点
+        # 使用 endpoint=True 包含 0 和 pi 两个极点
+        theta_grid = jnp.linspace(0, jnp.pi, self.Mc)
 
-        pp = np.arange(1, self.Nc + 1)
-        phi_grid = 2 * jnp.pi * pp / self.Nc
+        # phi 在 [0, 2pi] 之间均匀取 Nc 个点
+        # 通常建议使用 endpoint=False，因为 0 和 2pi 在球面上是重合的
+        phi_grid = jnp.linspace(0, 2 * jnp.pi, self.Nc, endpoint=False)
+        
         return theta_grid, phi_grid
+    
+
+    def _generate_triangulation_faces(self) -> np.ndarray:
+        """基于规则 theta-phi 网格生成三角面"""
+
+        print(">> Computing structured spherical triangulation faces...")
+
+        M = self.Mc
+        N = self.Nc
+
+        faces = []
+
+        for i in range(M - 1):
+
+            for j in range(N):
+
+                # phi方向周期边界
+                j_next = (j + 1) % N
+
+                # 四个角点
+                v0 = i * N + j
+                v1 = i * N + j_next
+                v2 = (i + 1) * N + j
+                v3 = (i + 1) * N + j_next
+
+                # 两个三角形
+                faces.append([v0, v1, v2])
+                faces.append([v1, v3, v2])
+
+        return np.asarray(faces, dtype=np.int32)
+
 
     def precompute_legendre_scipy(self, theta_grid):
         """使用 SciPy 预计算初始网格的勒让德多项式"""
         legendre = np.zeros((self.l + 1, self.l + 1, self.M), dtype=np.float64)
+        cos_theta = np.cos(theta_grid)
+        for n in range(self.l + 1):
+            for m in range(n + 1):
+                legendre[n, m, :] = lpmv(m, n, cos_theta)
+        return jnp.array(legendre)
+    
+    def sampling_precompute_legendre_scipy(self, theta_grid):
+        """使用 SciPy 预计算初始网格的勒让德多项式"""
+        legendre = np.zeros((self.l + 1, self.l + 1, self.Mc), dtype=np.float64)
         cos_theta = np.cos(theta_grid)
         for n in range(self.l + 1):
             for m in range(n + 1):
@@ -86,6 +135,7 @@ class JaxParticlesSimulator:
 
         # 3. 网格重采样
         theta_grid, phi_grid = self.build_theta_phi_grid()
+
         r_resampled = JaxAlgorithm.resample_kdtree(
             vertices_ball, theta_grid, phi_grid, self.M, self.N
         )
@@ -121,42 +171,33 @@ class JaxParticlesSimulator:
         n_max = int(jnp.max(n_exceed))
         print(f"Max degree determined by truncation: {n_max}")
 
-        # 7. 根据新阶数重构 (JAX 勒让德计算)
-        batch_size_lg = 10
-        legendre_new_list = []
-        for i in range(0, Np, batch_size_lg):
-            lg_batch = JaxAlgorithm.legendre_jax(
-                vertices_ball[i:i + batch_size_lg, :, 0], n_max
-            ).block_until_ready()
-            legendre_new_list.append(lg_batch)
-        
-        legendre_new = jnp.concatenate(legendre_new_list, axis=0)
-        print(legendre_new.shape)
+
         sh_coeffs_opted = JaxAlgorithm.sh_coeffs_opt(sh_coeffs_all, n_exceed)
         
         # 8. 坐标重构
         pairs_new = jnp.array([[n, m] for n in range(n_max + 1) for m in range(-n, n + 1)])
         batch_size_re = 10
         reconstructed_list = []
-        
+
+        theta_s, phi_s = self.sampling_theta_phi_grid()
+        lg_s = self.sampling_precompute_legendre_scipy(theta_s)
+
         for i in range(0, Np, batch_size_re):
-            theta_s = vertices_ball[i:i + batch_size_re, :, 0]
-            phi_s = vertices_ball[i:i + batch_size_re, :, 1]
-            lg_s = legendre_new[i:i + batch_size_re]
+
             sh_s = sh_coeffs_opted[i:i + batch_size_re, :(n_max + 1)**2]
-            
-            coords_batch = JaxAlgorithm.reshape_coordinates(
+
+            coords_batch = JaxAlgorithm.reshape_coordinates_sampling(
                 theta_s, phi_s, lg_s, sh_s, pairs_new
             )
             reconstructed_list.append(coords_batch)
             
         reconstructed_all = jnp.concatenate(reconstructed_list, axis=0).block_until_ready()
+        sampling_faces = self._generate_triangulation_faces()
 
         # 9. 保存结果
-        save_path = os.path.join(self.output_dir, "re_coor")
+        save_path = os.path.join(self.output_dir, "re_coor_sampling")
         np.save(f"{save_path}/re_coor.npy", np.array(reconstructed_all))
-        for idx, f in enumerate(faces):
-            np.save(f"{save_path}/faces_{idx + 1}.npy", np.array(f))
+        np.save(f"{save_path}/faces.npy", np.array(sampling_faces))
         
         print(f"Total time: {time.time() - start_time_all:.2f}s")
         print(f"Total processing completed. Results saved in {save_path}")

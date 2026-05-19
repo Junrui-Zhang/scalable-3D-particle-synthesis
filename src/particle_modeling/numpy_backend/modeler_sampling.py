@@ -6,7 +6,7 @@ from scipy.special import lpmv
 from .algorithm import NumPyAlgorithm
 
 
-class NumPyParticlesSimulatorSampling:
+class NumPyParticleModelerSampling:
     """
     spherical harmonics processing pipeline with timing
     """

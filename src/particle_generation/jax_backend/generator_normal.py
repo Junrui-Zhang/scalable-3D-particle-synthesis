@@ -8,7 +8,7 @@ from scipy.special import lpmv
 from scipy.spatial import ConvexHull
 from .algorithm import JaxAlgorithm
 
-class JaxParticlesGeneratorNormal:
+class JaxParticleGeneratorNormal:
     """
     颗粒球谐变换模拟器
     整合了数据读取、KDTree重采样、SH系数计算、自动阶数截断及坐标重构
