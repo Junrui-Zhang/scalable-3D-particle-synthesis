@@ -135,3 +135,5 @@ Generated particles example:
 - The top-level package exposed by editable install is based on the `src` layout and can be imported after `pip install -e .`.
 - When generating virtual particles from existing particles, always use [scripts/PAA.ipynb](scripts/PAA.ipynb) to rotate the principal axes of the original particles first; this project currently only supports `.obj` files as the original input format.
 - The project is licensed under the repository root [LICENSE](LICENSE).
+- https://drive.google.com/drive/folders/1r4uElStx9-dZwkjJ9hQq4AXWbhZcBwo8?usp=sharing
+- https://www.alipan.com/s/QtGvJ9EDhod
