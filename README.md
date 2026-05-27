@@ -129,11 +129,16 @@ Generated particles example:
 
 <img src="img/generated-particles-view.png" alt="Generated particles" width="600"/>
 
+## Data Availability
+
+Sample 3D particle data for research can be downloaded from either Google Drive or Aliyun Drive:
+
+- https://drive.google.com/drive/folders/1r4uElStx9-dZwkjJ9hQq4AXWbhZcBwo8?usp=sharing
+- https://www.alipan.com/s/QtGvJ9EDhod
+
 ## Notes
 
 - The generation and modeling pipelines are now separate, so use the matching script for the task you want to run.
 - The top-level package exposed by editable install is based on the `src` layout and can be imported after `pip install -e .`.
 - When generating virtual particles from existing particles, always use [scripts/PAA.ipynb](scripts/PAA.ipynb) to rotate the principal axes of the original particles first; this project currently only supports `.obj` files as the original input format.
 - The project is licensed under the repository root [LICENSE](LICENSE).
-- https://drive.google.com/drive/folders/1r4uElStx9-dZwkjJ9hQq4AXWbhZcBwo8?usp=sharing
-- https://www.alipan.com/s/QtGvJ9EDhod
