@@ -2,7 +2,7 @@ from .factory import get_modeler
 
 
 __title__ = "3D Particles Modeling"
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __author__ = "Junrui Zhang"
 __email__ = "jrzhang@tongji.edu.cn"
 __license__ = "GPL-3.0"

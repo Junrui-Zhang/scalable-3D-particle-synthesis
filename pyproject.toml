@@ -4,9 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "particle-toolkit"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.8"
+dependencies = ["numpy>=1.23", "scipy>=1.9", "scikit-learn>=1.2"]
+
+[project.optional-dependencies]
+jax = ["jax>=0.4.20"]
+viewer = ["pyvista"]
+reference = ["scipy>=1.15"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["particle_generation*", "particle_modeling*"]
+include = ["particle_core*", "particle_generation*", "particle_modeling*"]

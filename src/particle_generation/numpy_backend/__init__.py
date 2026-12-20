@@ -1,2 +1,0 @@
-from .generator_fibonacci import NumPyParticleGeneratorFibonacci
-from .generator_normal import NumPyParticleGeneratorNormal

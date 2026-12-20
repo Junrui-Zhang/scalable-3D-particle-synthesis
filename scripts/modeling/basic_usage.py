@@ -1,86 +1,32 @@
-import os
-import time
+"""Reconstruct each OBJ on its own vertex directions or a regular sphere."""
 import argparse
 import logging
+import time
 
-import numpy as np
 from particle_modeling import get_modeler
-
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-)
 
 
 def main():
-    """Main program entry point."""
-    # Create 3D particles simulator
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    parser.add_argument("--backend", choices=["jax", "numpy"], default="jax")
+    parser.add_argument("--sampling", action="store_true", help="Use the shared regular mesh")
+    parser.add_argument("--resampling_points", dest="resampling_num", type=int, default=1000,
+                        help="Azimuth samples N for the (N+2) by N integration grid")
+    parser.add_argument("--sampling_points", dest="sampling_num", type=int, default=1000,
+                        help="Output size S for a regular mesh with S²+2 vertices under --sampling")
+    parser.add_argument("--max_degree", type=int, default=20, help="Maximum degree L")
+    parser.add_argument("--degree_mode", choices=["fixed", "auto"], default="fixed",
+                        help="Use max_degree or the legacy axial-height heuristic")
+    parser.add_argument("--batch_size", type=int, default=8, help="Meshes per transform batch")
+    parser.add_argument("--workers", type=int, default=-1, help="KDTree workers, -1 for all CPUs")
+    parser.add_argument("--input_folder", dest="folder", default="./data/modeling", help="OBJ folder")
+    parser.add_argument("--output_folder", dest="output_dir", default="./results/modeling", help="Output folder")
 
-    arg_parser = argparse.ArgumentParser(description="3D Particles simulator example")
-    arg_parser.add_argument(
-        "--backend",
-        type=str,
-        choices=["jax", "numpy"],
-        default="jax",
-        help="Choose backend library: jax or numpy (default: jax)",
-    )
-    arg_parser.add_argument(
-        "--sampling",
-        action="store_true",
-        help="Use sampling-based simulator (default: False)",
-    )
-    arg_parser.add_argument(
-        "--resampling_points",
-        type=int,
-        default=1000,
-        help="Number of resampling points for FSHT (default: 1000)",
-    )
-    arg_parser.add_argument(
-        "--sampling_points",
-        type=int,
-        default=1000,
-        help="Number of sampling points for ISHT (default: 1000)",
-    )
-    arg_parser.add_argument(
-        "--max_degree",
-        type=int,
-        default=20,
-        help="Max degree of SH for the FSHT (default: 20)",
-    )
-    arg_parser.add_argument(
-        "--input_folder",
-        type=str,
-        default="./data/modeling",
-        help="Folder to save intermediate data (default: data_obj)",
-    )
-    arg_parser.add_argument(
-        "--output_folder",
-        type=str,
-        default="./results/modeling",
-        help="Folder to save output data (default: results)"
-    )
-
-    args = arg_parser.parse_args()
-    backend = args.backend
-    sampling = args.sampling  # Set to True if you want to use the sampling-based simulator
-    p = args.resampling_points
-    pc = args.sampling_points
-    L = args.max_degree
-    input_folder = args.input_folder
-    output_folder = args.output_folder
-
-    logging.info(f"Using backend: {backend}")
-    simulator = get_modeler(backend=backend, sampling=sampling, resampling_num=p,  max_degree=L, sampling_num=pc, folder=input_folder, output_dir=output_folder)
-
-    start_time = time.time()
-    simulator.run()
-
-
-    elapsed_time = time.time() - start_time
-
-    logging.info(f"Simulation completed, elapsed time: {elapsed_time:.2f} seconds")
-
-
-
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+    modeler = get_modeler(**vars(parser.parse_args()))
+    start = time.perf_counter()
+    modeler.run()
+    logging.info("Total time including input and output: %.2f s", time.perf_counter() - start)
 
 
 if __name__ == "__main__":

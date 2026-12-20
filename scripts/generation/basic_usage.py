@@ -1,106 +1,32 @@
-
-import os
-import time
+"""Fit or reload a shape model, then generate a library of radial meshes."""
 import argparse
-import logging
+import time
 
-import numpy as np
 from particle_generation import get_generator
-
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-)
 
 
 def main():
-    """Main program entry point."""
-    # Create 3D particles generator
-
-    arg_parser = argparse.ArgumentParser(description="3D Particles generator example")
-    arg_parser.add_argument(
-        "--backend",
-        type=str,
-        choices=["jax", "numpy"],
-        default="jax",
-        help="Choose backend library: jax or numpy (default: jax)",
-    )
-    arg_parser.add_argument(
-        "--sampling",
-        type=str,
-        choices=["fibonacci", "normal"],
-        default="fibonacci",
-        help="Use sampling method: fibonacci or normal (default: fibonacci)",
-    )
-    arg_parser.add_argument(
-        "--resampling_points",
-        type=int,
-        default=1000,
-        help="Number of resampling points for FSHT (default: 1000)",
-    )
-    arg_parser.add_argument(
-        "--sampling_points",
-        type=int,
-        default=316,
-        help="Number of sampling points for ISHT (default: 316)",
-    )
-    arg_parser.add_argument(
-        "--max_degree",
-        type=int,
-        default=15,
-        help="Max degree of SH for the FSHT (default: 15)",
-    )
-    arg_parser.add_argument(
-        "--l_generation",
-        type=int,
-        default=11,
-        help="Max degree of SH for the generation of particles (default: 11)",
-    )
-    arg_parser.add_argument(
-        "--num_generation_particles",
-        type=int,
-        default=100,
-        help="Number of particles to generate (default: 100)",
-    )
-    arg_parser.add_argument(
-        "--input_folder",
-        type=str,
-        default="./data/generation",
-        help="Folder to save intermediate data (default: data_obj)",
-    )
-    arg_parser.add_argument(
-        "--output_folder",
-        type=str,
-        default="./results/generation",
-        help="Folder to save output data (default: results)"
-    )
-
-
-
-    args = arg_parser.parse_args()
-    backend = args.backend
-    sampling_method = args.sampling  # Set to True if you want to use the sampling-based simulator
-    p = args.resampling_points
-    pc = args.sampling_points
-    L = args.max_degree
-    l_generation = args.l_generation
-    num_generation_particles = args.num_generation_particles
-    input_folder = args.input_folder
-    output_folder = args.output_folder
-
-
-    logging.info(f"Using backend: {backend}")
-    generator = get_generator(backend=backend, sampling_method=sampling_method, resampling_num=p,  max_degree=L, sampling_num=pc, l_generation=l_generation, num_generation_particles=num_generation_particles, folder=input_folder, output_dir=output_folder)
-
-    start_time = time.time()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    parser.add_argument("--backend", choices=["jax", "numpy"], default="jax")
+    parser.add_argument("--sampling", dest="sampling_method", choices=["fibonacci", "normal"], default="fibonacci")
+    parser.add_argument("--resampling_points", dest="resampling_num", type=int, default=1000,
+                        help="Azimuth count N for the (N+2) by N midpoint transform")
+    parser.add_argument("--sampling_points", dest="sampling_num", type=int, default=316,
+                        help="Output size parameter S, yielding S² (Fibonacci) or S²+2 (normal) points")
+    parser.add_argument("--max_degree", type=int, default=15, help="Forward transform degree")
+    parser.add_argument("--l_generation", type=int, default=15, help="PCA and reconstruction degree")
+    parser.add_argument("--num_generation_particles", type=int, default=100, help="Number of shapes")
+    parser.add_argument("--n_components", type=int, default=28, help="PCA components")
+    parser.add_argument("--seed", type=int, default=42, help="Random seed")
+    parser.add_argument("--workers", type=int, default=-1, help="KD-tree query workers")
+    parser.add_argument("--batch_size", type=int, default=10, help="Particles per batch")
+    parser.add_argument("--input_folder", dest="folder", default="./data/generation", help="OBJ folder")
+    parser.add_argument("--output_folder", dest="output_dir", default="./results/generation", help="Output folder")
+    parser.add_argument("--model_in", help="Use saved model.npz instead of re-reading the OBJ files")
+    generator = get_generator(**vars(parser.parse_args()))
+    start = time.perf_counter()
     generator.run()
-
-
-    elapsed_time = time.time() - start_time
-
-    logging.info(f"Simulation completed, elapsed time: {elapsed_time:.2f} seconds")
-
-
-
+    print(f"Simulation completed, elapsed time: {time.perf_counter()-start:.4f} seconds")
 
 
 if __name__ == "__main__":

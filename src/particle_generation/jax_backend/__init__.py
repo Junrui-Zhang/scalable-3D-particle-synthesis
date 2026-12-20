@@ -1,2 +1,0 @@
-from .generator_fibonacci import JaxParticleGeneratorFibonacci
-from .generator_normal import JaxParticleGeneratorNormal

@@ -1,95 +1,103 @@
-# Scalable-3D-particle-synthesis: A high-performance, GPU-accelerated framework for fast and scalable 3D particle modeling and generation.
+# Scalable 3D particle synthesis
 
-This repository provides a Python toolkit for particle generation and particle-system modeling. It currently supports two backends, NumPy and JAX, and splits the workflow into two independent packages:
+Fit PCA shape models from centered OBJ surfaces, generate dimensionless radial
+meshes, and reconstruct measured particles. The public entry points are
+`particle_generation.get_generator` and `particle_modeling.get_modeler`.
+The shared transform and geometry code lives in `particle_core`. The two
+backends select NumPy or JAX for batched numerical contractions. OBJ input,
+nearest-neighbor searches, normalized basis construction and PCA run on CPU.
 
-- `particle_generation` for generating particle coordinates and assemblies.
-- `particle_modeling` for modeling particles from prepared inputs.
+## Install and run
 
-The repo also includes visualization scripts, a Particle Angular Analysis notebook, sample inputs, and saved results.
-
-## Highlights
-
-- Two backends: `numpy` and optional `jax`.
-- Two generation modes: `fibonacci` and `normal`.
-- Two modeling modes: standard and sampling-based.
-- Example scripts for reproducible runs and visual inspection.
-
-## Project Layout
-
-- [src/particle_generation](src/particle_generation) contains the generation package.
-- [src/particle_modeling](src/particle_modeling) contains the modeling package.
-- [scripts/generation/basic_usage.py](scripts/generation/basic_usage.py) is the generation example entry point.
-- [scripts/modeling/basic_usage.py](scripts/modeling/basic_usage.py) is the modeling example entry point.
-- [scripts/PAA.ipynb](scripts/PAA.ipynb) contains the PAA notebook.
-- [data](data) stores input data used by the scripts.
-- [results](results) stores generated outputs.
-- [img](img) stores figures used in this README.
-
-## Installation
-
-From the repository root:
+From the repository root, extract the data archive so that `data/generation`
+and `data/modeling` contain OBJ files. Install the NumPy dependencies with
+`pip install -e .`, or use the JAX extra for the default CLI backend.
 
 ```bash
-pip install -e .
+pip install -e '.[jax]'
+python scripts/generation/basic_usage.py --output_folder results/p0
+python scripts/modeling/basic_usage.py --backend numpy
+python scripts/modeling/basic_usage.py --sampling --degree_mode auto
 ```
 
-If you want to use the JAX backend, install the appropriate JAX build for your platform. CPU-only usage works with the standard CPU packages.
+For CPU-only JAX set `JAX_PLATFORMS=cpu`. For CUDA install a JAX build
+appropriate to the GPU and driver. For double precision set `JAX_ENABLE_X64=1`.
+Each CLI accepts `--help`. The independent SciPy reference requires
+`pip install -e '.[reference]'`. Interactive PyVista scripts use the viewer extra.
 
-## Usage
+## Generation
 
-### Generation
+The default uses 100 draws, seed 42, L=15 for the transform and synthesis,
+and K=28. File names need not be continuous numbers. At least K+1 observations
+and some nonzero training variation are required. The input folder is used
+as supplied. Remove duplicate geometries or split by object identity for
+held-out evaluation.
 
-Run the generation example with the default JAX backend and Fibonacci sampling:
+1. Center each shape on the vertex mean. Align the covariance axes in
+   increasing variance order to X/Y/Z. Use third moments to choose X and Z
+   signs and complete a right-handed frame. Near equal eigenvalues and
+   symmetric shapes can have ambiguous orientations.
+2. Query a directional KD-tree of actual finite nonzero samples. A single
+   radius per direction assumes a star-shaped surface. The nearest vertex
+   rule approximates the surface and does not repair a mesh.
+3. With `--resampling_points N`, the forward integral uses (N+2) by N
+   midpoint samples in cos(theta) and periodic samples in phi. Project the
+   azimuthal modes once per order and contract against normalized associated
+   Legendre factors. Choose N at least 2L+1 and verify convergence at the
+   required geometry resolution.
+4. Keep coefficients through `--l_generation` before row L2 normalization.
+   This controls radial energy, not volume. Draw unmodified Gaussian scores
+   with the fitted PCA variances. Each output is evaluated in blocks.
+   Redraw only for nonfinite or nonpositive sampled radii, at most ten times.
+   Positivity checks on finite directions do not guarantee global convexity.
+
+With `--sampling_points S`, Fibonacci uses S² vertices, and `--sampling normal`
+uses S² interior vertices plus two unique poles. The unit template is oriented
+outward. Each mesh folder contains `re_coor.npy` (particle, vertex, XYZR),
+`faces.npy` (shared, zero-based triangles), and `coefficients.npy`.
+The parent contains `run.json` with settings, rejection counts and timings,
+and `model.npz` with source names, measured coefficients and PCA parameters.
 
 ```bash
-python scripts/generation/basic_usage.py
+python scripts/generation/basic_usage.py --model_in results/p0/model.npz --seed 43 --output_folder results/p0_seed43
+python scripts/generation/export_obj.py results/p0/re_coor_fibonacci_sampling results/p0/shapes.zip
+python scripts/generation/measure.py results/p0/re_coor_fibonacci_sampling results/p0/metrics.csv
 ```
 
-Common options:
+A saved fit is explicit. It bypasses reading inputs and expects the same N,
+L, synthesis degree and K. Use a new output directory to preserve prior runs.
+OBJ indices in the ZIP filenames are zero-based. No dimensional grain-size
+distribution is imposed. Keep the same reference origin when comparing
+shape metrics. RI_cos uses a unit radial vector, RI_length retains length
+units. Dent measures the relative gap to the convex hull along the shortest
+sampled radius. Volume sums absolute tetrahedra, so interpret volume-based
+metrics cautiously on open or non-star-shaped meshes.
+
+## Modeling and tests
+
+Modeling retains the input frame. Fixed degree (default 20) avoids coupling
+quadrature to axial overshoot. Optional auto mode retains the old 105%
+height heuristic, bounds it by L and falls back to L when it never triggers.
+Original-direction outputs are padded to the longest particle. Slice with
+`vertex_counts.npy` before analysis. Both modes record `degrees.npy` and
+`sources.json`. Shared regular meshes use the same unique-pole convention
+as generation.
 
 ```bash
-python scripts/generation/basic_usage.py --backend numpy
-
-python scripts/generation/basic_usage.py --backend jax --sampling normal
-
-python scripts/generation/basic_usage.py --resampling_points 1000 --sampling_points 316 --max_degree 15
+python -m unittest discover -s tests -v
+python scripts/benchmark_fsht.py --size 200 --degree 15 --repeat 3
 ```
 
-Main arguments:
+## Comparing with the original
 
-- `--backend`: `jax` or `numpy`.
-- `--sampling`: `fibonacci` or `normal`.
-- `--resampling_points`: number of resampling points for FSHT.
-- `--sampling_points`: number of sampling points for ISHT.
-- `--max_degree`: maximum spherical-harmonic degree for FSHT.
-- `--l_generation`: maximum spherical-harmonic degree for particle generation.
-- `--num_generation_particles`: number of particles to generate.
-- `--input_folder`: intermediate input folder, default `./data/generation`.
-- `--output_folder`: output folder, default `./results/generation`.
-
-### Modeling
-
-Run the modeling example with the default JAX backend:
-
-```bash
-python scripts/modeling/basic_usage.py
-```
-
-Sampling-based modeling:
-
-```bash
-python scripts/modeling/basic_usage.py --sampling
-```
-
-Main arguments:
-
-- `--backend`: `jax` or `numpy`.
-- `--sampling`: enable the sampling-based modeler.
-- `--resampling_points`: number of resampling points for FSHT.
-- `--sampling_points`: number of sampling points for ISHT.
-- `--max_degree`: maximum spherical-harmonic degree for FSHT.
-- `--input_folder`: intermediate input folder, default `./data/modeling`.
-- `--output_folder`: output folder, default `./results/modeling`.
+The previous source is commit `50000cc`. Its generation example defaults
+to L=11 for synthesis and a staged score distribution. Preserve separate
+output folders, run both checkouts with their own src on PYTHONPATH, and
+use identical inputs. Include process startup, preprocessing, device transfers
+and saving for end-to-end measurements. To control for output degree also run
+this version with `--l_generation 11`. Public factories are preserved. The old
+private backend modules are superseded by the shared implementation and are
+available in the original checkout.
 
 ## Visualization
 
@@ -103,32 +111,6 @@ Visualizer controls:
 - Use the left and right arrow keys to switch particle order.
 - Use the up and down arrow keys to toggle whether the original particle and the modeled/generated particle are centered or aligned.
 
-## Example Outputs
-
-Example outputs are stored under [results/generation](results/generation) and [results/modeling](results/modeling).
-
-## Figures
-
-FSHT time cost vs. number of particles N:
-
-<img src="img/SH-time-cost-N.png" alt="FSHT time cost vs N" width="600"/>
-
-FSHT time cost vs. resampling points Np:
-
-<img src="img/SH-time-cost-Np.png" alt="FSHT time cost vs Np" width="600"/>
-
-FSHT time cost vs. max degree L:
-
-<img src="img/SH-time-cost-l.png" alt="FSHT time cost vs L" width="600"/>
-
-Reconstruction result example:
-
-<img src="img/reconstruction-view.png" alt="Reconstruction result" width="600"/>
-
-Generated particles example:
-
-<img src="img/generated-particles-view.png" alt="Generated particles" width="600"/>
-
 ## Data Availability
 
 Sample 3D particle data for research can be downloaded from either Google Drive or Aliyun Drive:
@@ -136,9 +118,7 @@ Sample 3D particle data for research can be downloaded from either Google Drive 
 - https://drive.google.com/drive/folders/1r4uElStx9-dZwkjJ9hQq4AXWbhZcBwo8?usp=sharing
 - https://www.alipan.com/s/QtGvJ9EDhod
 
-## Notes
 
-- The generation and modeling pipelines are now separate, so use the matching script for the task you want to run.
-- The top-level package exposed by editable install is based on the `src` layout and can be imported after `pip install -e .`.
-- When generating virtual particles from existing particles, always use [scripts/PAA.ipynb](scripts/PAA.ipynb) to rotate the principal axes of the original particles first; this project currently only supports `.obj` files as the original input format.
-- The project is licensed under the repository root [LICENSE](LICENSE).
+## License
+
+See [LICENSE](LICENSE) for GPL-3.0 terms.

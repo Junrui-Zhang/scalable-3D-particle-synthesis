@@ -1,4 +1,6 @@
 import argparse
+import json
+from pathlib import Path
 import numpy as np
 import pyvista as pv
 
@@ -37,7 +39,9 @@ class AggregateVisualizer:
     # =========================
     def load_all_reconstructed(self):
         if self.re_coor is None:
-            self.re_coor = np.load(self.reconstructed_path)
+            self.re_coor = np.load(self.reconstructed_path, mmap_mode="r")
+            manifest = Path(self.faces_dir) / "sources.json"
+            self.sources = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else None
             self.num_aggregates = self.re_coor.shape[0]
 
     def load_reconstructed_mesh(self):
@@ -62,7 +66,8 @@ class AggregateVisualizer:
         return mesh, r
 
     def load_raw_mesh(self):
-        mesh = pv.read(f"{self.obj_dir}/{self.i + 1}.obj")
+        name = self.sources[self.i] if self.sources else f"{self.i+1}.obj"
+        mesh = pv.read(Path(self.obj_dir) / Path(name).name)
 
         center = mesh.points.mean(axis=0)
         mesh.points -= center

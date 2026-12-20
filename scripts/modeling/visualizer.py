@@ -1,4 +1,6 @@
 import argparse
+import json
+from pathlib import Path
 import numpy as np
 import pyvista as pv
 
@@ -37,12 +39,16 @@ class AggregateVisualizer:
     # =========================
     def load_all_reconstructed(self):
         if self.re_coor is None:
-            self.re_coor = np.load(self.reconstructed_path)
+            self.re_coor = np.load(self.reconstructed_path, mmap_mode="r")
+            manifest = Path(self.faces_dir) / "sources.json"
+            self.sources = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else None
             self.num_aggregates = self.re_coor.shape[0]
 
     def load_reconstructed_mesh(self):
-        vertices = self.re_coor[self.i][:, :3].copy()
-        r = self.re_coor[self.i][:, 3].copy()
+        counts = Path(self.faces_dir) / "vertex_counts.npy"
+        count = np.load(counts)[self.i] if counts.exists() else self.re_coor.shape[1]
+        vertices = self.re_coor[self.i, :count, :3].copy()
+        r = self.re_coor[self.i, :count, 3].copy()
         faces = np.load(f"{self.faces_dir}/faces_{self.i + 1}.npy")
 
         faces_flat = np.hstack(
@@ -62,7 +68,8 @@ class AggregateVisualizer:
         return mesh, r
 
     def load_raw_mesh(self):
-        mesh = pv.read(f"{self.obj_dir}/{self.i + 1}.obj")
+        name = self.sources[self.i] if self.sources else f"{self.i+1}.obj"
+        mesh = pv.read(Path(self.obj_dir) / Path(name).name)
 
         center = mesh.points.mean(axis=0)
         mesh.points -= center
