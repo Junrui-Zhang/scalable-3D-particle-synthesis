@@ -7,6 +7,31 @@ The shared transform and geometry code lives in `particle_core`. The two
 backends select NumPy or JAX for batched numerical contractions. OBJ input,
 nearest-neighbor searches, normalized basis construction and PCA run on CPU.
 
+## P0 results for 100 particles
+
+This branch uses midpoint quadrature, three-axis alignment and Gaussian PCA
+scores. It separates the forward spherical harmonic transform by order, writes
+reconstructions in blocks and orients triangle faces outward.
+
+| Measure | Measured | Original (`50000cc`) | P0 (`8f498c4`) |
+|---|---:|---:|---:|
+| Particles with a local dent deeper than 25% | 15 | 56 | 24 |
+| Particles with the longest radius within 5° of a pole | 21 | 52 | 27 |
+| 90th percentile of maximum / minimum radius | 4.33 | 8.33 | 4.29 |
+| CPU time for 100 particles | — | 72.63 s | 13.60 s |
+| GPU time for 100 particles | — | 61.25 s | 16.24 s |
+
+Times are medians of three fresh processes from startup through array output
+on an i7-12700KF and RTX 3080. The original synthesizes at degree 11 and P0
+at degree 15. At degree 11, P0 took 13.48 s on CPU. Both versions kept 28
+components and generated 99,856 vertices per particle.
+
+Deep dents and polar clustering decreased. Convexity, sphericity, roundness
+and flatness distributions moved farther from the measured sample.
+See the [experiment README / 实验结果与复现方法](docs/p0/README.md)
+for the [mesh comparison](docs/p0/selected.png), [distributions](docs/p0/distributions.png),
+holdout results, timing records and reproduction commands.
+
 ## Install and run
 
 From the repository root, extract the data archive so that `data/generation`
@@ -100,6 +125,9 @@ private backend modules are superseded by the shared implementation and are
 available in the original checkout.
 
 ## Visualization
+
+The generation visualizers read the default `results/generation` directory.
+Run the generation example without `--output_folder` to use those paths.
 
 - [scripts/generation/visualizer_fibonacci.py](scripts/generation/visualizer_fibonacci.py)
 - [scripts/generation/visualizer_normal.py](scripts/generation/visualizer_normal.py)
