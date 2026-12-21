@@ -28,7 +28,7 @@ components and generated 99,856 vertices per particle.
 
 Deep dents and polar clustering decreased. Convexity, sphericity, roundness
 and flatness distributions moved farther from the measured sample.
-See the [experiment README / 实验结果与复现方法](docs/p0/README.md)
+See the [experiment results and reproduction guide](docs/p0/README.md)
 for the [mesh comparison](docs/p0/selected.png), [distributions](docs/p0/distributions.png),
 holdout results, timing records and reproduction commands.
 

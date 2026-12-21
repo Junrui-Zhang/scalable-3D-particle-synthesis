@@ -62,7 +62,7 @@ class AggregateVisualizer:
         mesh.point_data["r"] = r
 
         if self.display_mode == 2:
-            # y方向偏移，方便可视化对比
+            # Offset the reconstruction along +Y for comparison.
             mesh.points[:, 1] += self.y_offset
 
         return mesh, r
@@ -75,7 +75,7 @@ class AggregateVisualizer:
         mesh.points -= center
 
         if self.display_mode == 2:
-            # 偏移模式：原始骨料向y负方向偏移
+            # Move the measured mesh to the opposite side.
             mesh.points[:, 1] -= self.y_offset
 
         return mesh
@@ -85,14 +85,12 @@ class AggregateVisualizer:
     # =========================
     def render_scene(self):
         self.plotter.clear()
-        # 背景单色
         self.plotter.set_background("white")
 
         mesh_raw = self.load_raw_mesh()
         mesh_re, r = self.load_reconstructed_mesh()
         
 
-        # 添加光照和材质
         self.plotter.add_mesh(
             mesh_raw,
             color="lightgray",
@@ -105,19 +103,19 @@ class AggregateVisualizer:
         )
 
 
-        # 定义色条参数
+        # Label only the minimum and maximum radii to keep the color bar legible.
         sbar_args = {
             "title": " ", 
-            "height": 0.12,        # 稍微调窄一点，拼图更美观
+            "height": 0.12,
             "width": 0.6,         
             "position_x": 0.2,    
-            "position_y": 0.01,    # 稍微抬高一点，给下方的刻度留空间
+            "position_y": 0.01,    # Leave room for the labels below.
             "vertical": False,     
-            "n_labels": 2,         # 【关键】只显示最大和最小两个刻度
+            "n_labels": 2,
             "title_font_size": 20,
-            "label_font_size": 60, # 只有两个刻度，字体可以大一点
+            "label_font_size": 60,
             "font_family": "times",
-            "fmt": "%.2f",         # 格式化刻度，保留两位小数
+            "fmt": "%.2f",
         }
 
         self.plotter.add_mesh(
@@ -130,11 +128,11 @@ class AggregateVisualizer:
             lighting=True,
             specular=0.6,
             specular_power=20,
-            scalar_bar_args=sbar_args,  # 使用自定义参数
+            scalar_bar_args=sbar_args,
             show_scalar_bar=True 
         )
 
-        # 阴影和立体感
+        # Enhance depth cues at surface boundaries.
         self.plotter.enable_eye_dome_lighting()
 
 
