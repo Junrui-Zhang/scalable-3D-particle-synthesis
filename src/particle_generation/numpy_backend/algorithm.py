@@ -1,8 +1,8 @@
 import numpy as np
 import os
-from scipy.special import factorial
+from scipy.special import factorial, lpmv, ndtr
 from sklearn.decomposition import PCA
-from scipy.spatial import cKDTree
+from scipy.spatial import cKDTree, ConvexHull
 
 class NumPyAlgorithm:
     """整合所有算法逻辑的类"""
@@ -81,8 +81,27 @@ class NumPyAlgorithm:
         vertices = np.array(vertices, dtype=np.float32)
         faces = np.array(faces, dtype=np.int32)
         if vertices.shape[0] > 0:
-            vertices = vertices - np.mean(vertices, axis=0)
+            vertices = NumPyAlgorithm.align_principal_axes(vertices)
         return vertices, faces
+
+    @staticmethod
+    def align_principal_axes(vertices: np.ndarray) -> np.ndarray:
+        """将单个颗粒去中心化并完成三主轴规范对齐（短轴->X，中轴->Y，长轴->Z，右手系）"""
+        if vertices.shape[0] < 3:
+            return vertices - np.mean(vertices, axis=0)
+        vc = vertices.astype(np.float64) - np.mean(vertices, axis=0, dtype=np.float64)
+        _, _, vt = np.linalg.svd(vc, full_matrices=False)
+        R = np.stack([vt[2], vt[1], vt[0]], axis=0)
+        if np.linalg.det(R) < 0:
+            R[0] = -R[0]
+        vr = vc @ R.T
+        if np.mean(vr[:, 2] ** 3) < 0:
+            vr[:, 2] = -vr[:, 2]
+            vr[:, 0] = -vr[:, 0]
+        if np.mean(vr[:, 1] ** 3) < 0:
+            vr[:, 1] = -vr[:, 1]
+            vr[:, 0] = -vr[:, 0]
+        return vr.astype(vertices.dtype, copy=False)
 
     @staticmethod
     def read_obj_folder_to_nparray(folder):
@@ -128,6 +147,15 @@ class NumPyAlgorithm:
     @staticmethod
     def resample_kdtree_single(data, theta_grid, phi_grid, M, N):
         t_data, p_data, r_data = data[:, 0], data[:, 1], data[:, 2]
+        # 过滤掉填充值（NaN / 999.0 占位符）及非正半径点，避免污染最近邻搜索
+        valid = (
+            np.isfinite(t_data)
+            & np.isfinite(p_data)
+            & np.isfinite(r_data)
+            & (r_data > 0.0)
+            & (r_data != 999.0)
+        )
+        t_data, p_data, r_data = t_data[valid], p_data[valid], r_data[valid]
         points_3d = np.stack([np.sin(t_data)*np.cos(p_data), np.sin(t_data)*np.sin(p_data), np.cos(t_data)], axis=1)
         tree = cKDTree(points_3d)
         theta_mesh, phi_mesh = np.meshgrid(theta_grid, phi_grid, indexing='ij')
@@ -513,71 +541,169 @@ class NumPyAlgorithm:
 
 #####################PCA 相关算法 (NumPy) #####################
     @staticmethod
-    def build_pca_model_refined(sh_data, n_components=28):
+    def _build_sh_probe_basis(l_max, n_probe=512):
+        """构造粗斐波那契球面上的实球谐评估矩阵、单位球点与外法向三角面，用于快速几何与凸度校验"""
+        indices = np.arange(n_probe, dtype=np.float64)
+        phi_inv = (np.sqrt(5.0) - 1.0) / 2.0
+        cos_theta = 1.0 - 2.0 * (indices + 0.5) / n_probe
+        sin_theta = np.sqrt(np.maximum(0.0, 1.0 - cos_theta ** 2))
+        phi = 2.0 * np.pi * ((phi_inv * indices) % 1.0)
+        unit_pts = np.stack([sin_theta * np.cos(phi), sin_theta * np.sin(phi), cos_theta], axis=1)
+        hull = ConvexHull(unit_pts)
+        probe_faces = hull.simplices.copy()
+        p0, p1, p2 = unit_pts[probe_faces[:, 0]], unit_pts[probe_faces[:, 1]], unit_pts[probe_faces[:, 2]]
+        inward = np.sum(np.cross(p1 - p0, p2 - p0) * ((p0 + p1 + p2) / 3.0), axis=1) < 0
+        probe_faces[inward] = probe_faces[inward][:, [0, 2, 1]]
+
+        basis = []
+        for n in range(l_max + 1):
+            for m in range(-n, n + 1):
+                abs_m = abs(m)
+                P = lpmv(abs_m, n, cos_theta)
+                if m == 0:
+                    Y = np.sqrt((2 * n + 1) / (4.0 * np.pi)) * P
+                else:
+                    norm = np.sqrt(
+                        (2 * n + 1) / (4.0 * np.pi)
+                        * factorial(n - abs_m) / factorial(n + abs_m)
+                    )
+                    sign = 1.0 if (m % 2 == 0) else -1.0
+                    trig = np.cos(abs_m * phi) if m > 0 else np.sin(abs_m * phi)
+                    Y = sign * np.sqrt(2.0) * norm * trig * P
+                basis.append(Y)
+        return np.stack(basis, axis=0), unit_pts, probe_faces
+
+    @staticmethod
+    def _eval_probe_geometry(sh_arr, Y_probe, unit_pts, probe_faces):
+        """在 512 点探针球面上快速评估径向分布与近似凹凸度 CI"""
+        r = sh_arr @ Y_probe
+        coords = r[:, :, None] * unit_pts[None, :, :]
+        ci = np.zeros(sh_arr.shape[0], dtype=np.float64)
+        for i in range(sh_arr.shape[0]):
+            if r[i].min() <= 0.0:
+                ci[i] = 0.0
+                continue
+            vc = coords[i]
+            p0, p1, p2 = vc[probe_faces[:, 0]], vc[probe_faces[:, 1]], vc[probe_faces[:, 2]]
+            vol = abs(np.sum(np.einsum('ij,ij->i', p0, np.cross(p1, p2))) / 6.0)
+            try:
+                ci[i] = vol / max(ConvexHull(vc).volume, 1e-12)
+            except Exception:
+                ci[i] = 0.0
+        return r, ci
+
+    @staticmethod
+    def build_pca_model_refined(sh_data, n_components=60):
         """
-        直接拟合固定数量的主成分。
-        25-30个组件通常能过滤掉导致 Convexity 降低的高频噪声。
+        拟合主成分模型，自动适配样本数与特征维度。
         """
-        pca = PCA(n_components=n_components, svd_solver='full')
-        pca.fit(sh_data)
+        k = int(min(n_components, sh_data.shape[0] - 1, sh_data.shape[1]))
+        pca = PCA(n_components=k, svd_solver='full')
+        scores_real = pca.fit_transform(sh_data)
         
         mean_sh = pca.mean_
         components = pca.components_
         eigenvalues = pca.explained_variance_
         
-        print(f"--- PCA 模型已精简 ---")
-        print(f"主成分数量 (K): {n_components}")
+        print(f"--- PCA 模型已构建 ---")
+        print(f"主成分数量 (K): {k}")
         print(f"解释方差总和: {np.sum(pca.explained_variance_ratio_)*100:.2f}%")
         
-        return mean_sh, components, eigenvalues
-    
+        return mean_sh, components, eigenvalues, scores_real
 
     @staticmethod
-    def _generate_virtual_sh_staged(latent_z, mean_sh, components, eigenvalues):
-        K = eigenvalues.shape[0]
-        indices = np.arange(K)
-        
-        # --- 1. 保持之前为了长轴伸展 S 做的强化 ---
-        shape_booster = np.where(indices < 3, 1.35, 1.0) 
-        thresholds = np.linspace(5.5, 1.2, K)
-        latent_z_truncated = np.clip(latent_z, -thresholds, thresholds)
-        
-        # --- 2. 保持高频平滑策略 ---
-        smoothing = np.where(indices < 8, 1.0, np.where(indices < 18, 0.85, 0.60))
-        
-        # 执行基础生成
-        scaled_z = latent_z_truncated * np.sqrt(eigenvalues) * shape_booster * smoothing
-        generated_sh = np.dot(scaled_z, components) + mean_sh
-        
-        # --- 3. 体积修正因子 ---
-        volume_shrink_factor = 0.99  
-        final_sh = generated_sh * volume_shrink_factor
-        
-        return final_sh
+    def _prepare_local_kde_stats(scores_real, eigenvalues, n_neighbors=12, bandwidth=0.80):
+        """预计算 PCA 得分空间中每个实测样本的局部近邻中心化切空间与 Silverman 保方差收缩因子"""
+        n_real = scores_real.shape[0]
+        m = int(min(max(2, n_neighbors), n_real - 1))
+        dmat = np.linalg.norm(scores_real[:, None, :] - scores_real[None, :, :], axis=2)
+        nn_idx = np.argsort(dmat, axis=1)[:, 1:m + 1]
+        local_neighbors = scores_real[nn_idx]
+        local_centered = local_neighbors - np.mean(local_neighbors, axis=1, keepdims=True)
+        local_var_mean = np.mean(np.sum(local_centered ** 2, axis=1) / max(m - 1, 1), axis=0)
+        shrink = np.sqrt(eigenvalues / np.maximum(eigenvalues + (bandwidth ** 2) * local_var_mean, 1e-12))
+        return local_centered, shrink, m
 
     @staticmethod
-    def pca_analysis(data, l_generation, num_generation_particles, n_components=28):
+    def _sample_local_kde_pca_sh(
+        rng, scores_real, mean_sh, components, local_centered, shrink, m, num_samples, bandwidth=0.80
+    ):
+        """局部协方差保方差核密度 PCA 采样（Local-Covariance Shrinkage KDE in PCA space）"""
+        n_real = scores_real.shape[0]
+        idx = rng.integers(0, n_real, size=num_samples)
+        weights = rng.normal(size=(num_samples, m)) / np.sqrt(max(m - 1, 1))
+        delta = np.einsum('bm,bmk->bk', weights, local_centered[idx])
+        sampled_scores = (scores_real[idx] + bandwidth * delta) * shrink[None, :]
+
+        generated_sh = sampled_scores @ components + mean_sh
+        norms = np.linalg.norm(generated_sh, axis=1, keepdims=True)
+        return generated_sh / np.maximum(norms, 1e-12)
+
+    @staticmethod
+    def pca_analysis(data, l_generation, num_generation_particles, n_components=60, n_neighbors=12, bandwidth=0.80):
         """
-        纯 NumPy 实现的虚拟颗粒球谐系数 PCA 降维与分阶段生成
+        纯 NumPy 实现的局部协方差保方差核密度 PCA 虚拟球谐系数生成
         """
+        data_np = np.asarray(data, dtype=np.float64)
         max_degree = int((l_generation + 1) ** 2)
-        shc = data[:, 0:max_degree]
+        shc = data_np[:, 0:max_degree]
         energy = np.sum(shc ** 2, axis=1)
         shc_normalized = shc / np.sqrt(energy[:, np.newaxis])
 
-        # 1. 建立模型 (确保你的 NumPyAlgorithm 中有 build_pca_model_refined 这个静态方法)
-        mean_sh, components, eigenvalues = NumPyAlgorithm.build_pca_model_refined(shc_normalized, n_components=n_components)
-
-        # 2. 纯 NumPy 随机数生成器（安全替代 JAX 的 PRNGKey(42)）
-        rng = np.random.default_rng(42)
-        K = eigenvalues.shape[0]
-        latent_z = rng.normal(size=(num_generation_particles, K))
-
-        # 3. 生成虚拟球谐系数
-        virtual_sh_coefficients = NumPyAlgorithm._generate_virtual_sh_staged(
-            latent_z, mean_sh, components, eigenvalues
+        mean_sh, components, eigenvalues, scores_real = NumPyAlgorithm.build_pca_model_refined(
+            shc_normalized, n_components=n_components
+        )
+        local_centered, shrink, m = NumPyAlgorithm._prepare_local_kde_stats(
+            scores_real, eigenvalues, n_neighbors=n_neighbors, bandwidth=bandwidth
         )
 
-        print(f"分阶段生成完毕 (NumPy)，形状: {virtual_sh_coefficients.shape}")
+        Y_probe, unit_pts, probe_faces = NumPyAlgorithm._build_sh_probe_basis(l_generation, n_probe=512)
+        r_real, ci_real = NumPyAlgorithm._eval_probe_geometry(shc_normalized, Y_probe, unit_pts, probe_faces)
+        real_min_over_mean = r_real.min(axis=1) / np.maximum(r_real.mean(axis=1), 1e-8)
+        real_ratio = r_real.max(axis=1) / np.maximum(r_real.min(axis=1), 1e-8)
+        min_over_mean_floor = float(np.min(real_min_over_mean) * 0.95)
+        ratio_ceil = float(np.max(real_ratio) * 1.05)
+        ci_floor = float(np.min(ci_real) * 0.98)
+
+        rng = np.random.default_rng(42)
+        accepted = []
+        total_drawn = 0
+        batch_draw = max(int(num_generation_particles * 1.2), 128)
+        for _ in range(20):
+            cand = NumPyAlgorithm._sample_local_kde_pca_sh(
+                rng, scores_real, mean_sh, components, local_centered, shrink, m, batch_draw, bandwidth=bandwidth
+            )
+            total_drawn += batch_draw
+            r_cand, ci_cand = NumPyAlgorithm._eval_probe_geometry(cand, Y_probe, unit_pts, probe_faces)
+            r_min = r_cand.min(axis=1)
+            r_max = r_cand.max(axis=1)
+            r_mean = r_cand.mean(axis=1)
+            valid = (
+                (r_min > 0.0)
+                & ((r_min / np.maximum(r_mean, 1e-8)) >= min_over_mean_floor)
+                & ((r_max / np.maximum(r_min, 1e-8)) <= ratio_ceil)
+                & (ci_cand >= ci_floor)
+            )
+            if np.any(valid):
+                accepted.append(cand[valid])
+                if sum(a.shape[0] for a in accepted) >= num_generation_particles:
+                    break
+
+        if accepted and sum(a.shape[0] for a in accepted) >= num_generation_particles:
+            virtual_sh_coefficients = np.concatenate(accepted, axis=0)[:num_generation_particles]
+        else:
+            pool = np.concatenate(accepted, axis=0) if accepted else np.empty((0, max_degree))
+            extra = NumPyAlgorithm._sample_local_kde_pca_sh(
+                rng, scores_real, mean_sh, components, local_centered, shrink, m, num_generation_particles * 2, bandwidth=bandwidth
+            )
+            _, ci_ex = NumPyAlgorithm._eval_probe_geometry(extra, Y_probe, unit_pts, probe_faces)
+            order = np.argsort(ci_ex)[::-1]
+            virtual_sh_coefficients = np.concatenate([pool, extra[order]], axis=0)[:num_generation_particles]
+
+        accept_rate = min(100.0, sum(a.shape[0] for a in accepted) / max(total_drawn, 1) * 100.0)
+        print(
+            f"局部协方差核密度 PCA 生成完毕 (NumPy)，形状: {virtual_sh_coefficients.shape} "
+            f"(K={scores_real.shape[1]}, m={m}, h={bandwidth:.2f}, 物理护栏通过率 {accept_rate:.1f}%)"
+        )
 
         return virtual_sh_coefficients

@@ -41,12 +41,12 @@ class NumPyParticleGeneratorNormal:
     # grid
     # =========================
     def build_theta_phi_grid(self):
-        p = np.arange(0, self.M)
-        cos_theta = ((self.d / 2) - p) / (self.d / 2)
-        theta_grid = np.arccos(cos_theta)
+        p = np.arange(0, self.M, dtype=np.float64)
+        cos_theta = 1.0 - 2.0 * (p + 0.5) / self.M
+        theta_grid = np.arccos(np.clip(cos_theta, -1.0, 1.0))
 
-        pp = np.arange(1, self.N + 1)
-        phi_grid = 2 * np.pi * pp / self.N
+        pp = np.arange(0, self.N, dtype=np.float64)
+        phi_grid = 2.0 * np.pi * (pp + 0.5) / self.N
 
         return theta_grid, phi_grid
     
@@ -155,7 +155,7 @@ class NumPyParticleGeneratorNormal:
 
 
 
-        sh_coeffs_new = NumPyAlgorithm.pca_analysis(sh_coeffs, self.l_generation, self.num_generation_particles, n_components=28)
+        sh_coeffs_new = NumPyAlgorithm.pca_analysis(sh_coeffs, self.l_generation, self.num_generation_particles, n_components=60)
 
         n_max = self.l_generation
 

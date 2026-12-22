@@ -42,12 +42,12 @@ class NumPyParticleGeneratorFibonacci:
     # grid
     # =========================
     def build_theta_phi_grid(self):
-        p = np.arange(0, self.M)
-        cos_theta = ((self.d / 2) - p) / (self.d / 2)
-        theta_grid = np.arccos(cos_theta)
+        p = np.arange(0, self.M, dtype=np.float64)
+        cos_theta = 1.0 - 2.0 * (p + 0.5) / self.M
+        theta_grid = np.arccos(np.clip(cos_theta, -1.0, 1.0))
 
-        pp = np.arange(1, self.N + 1)
-        phi_grid = 2 * np.pi * pp / self.N
+        pp = np.arange(0, self.N, dtype=np.float64)
+        phi_grid = 2.0 * np.pi * (pp + 0.5) / self.N
 
         return theta_grid, phi_grid
     
@@ -65,7 +65,7 @@ class NumPyParticleGeneratorFibonacci:
         return theta, phi
 
     def _generate_fibonacci_triangulation_faces(self, theta, phi) -> np.ndarray:
-        """基于网格点生成标准球面三角剖分面 (凸包算法)"""
+        """基于网格点生成外法向一致的标准球面三角剖分面 (凸包算法)"""
         print(">> Computing spherical triangulation faces...")
         # 取出单层网格数据计算拓扑
         x = np.sin(theta) * np.cos(phi)
@@ -73,9 +73,17 @@ class NumPyParticleGeneratorFibonacci:
         z = np.cos(theta)
         unit_pts = np.stack([x, y, z], axis=1)
 
-        # 凸包面即为表面三角网格
+        # 凸包面即为表面三角网格，并统一法向朝外
         hull = ConvexHull(unit_pts)
-        return hull.simplices  # Shape: (num_faces, 3)
+        faces = hull.simplices.copy()
+        p0 = unit_pts[faces[:, 0]]
+        p1 = unit_pts[faces[:, 1]]
+        p2 = unit_pts[faces[:, 2]]
+        normals = np.cross(p1 - p0, p2 - p0)
+        centers = (p0 + p1 + p2) / 3.0
+        inward = np.sum(normals * centers, axis=1) < 0
+        faces[inward] = faces[inward][:, [0, 2, 1]]
+        return faces  # Shape: (num_faces, 3)
 
     def choose_chunk_size(self):
         MN = self.M * self.N
@@ -136,7 +144,7 @@ class NumPyParticleGeneratorFibonacci:
         print(f"SH coefficients computed total time: {t_SH_total:.2f}s")
 
 
-        sh_coeffs_new = NumPyAlgorithm.pca_analysis(sh_coeffs, self.l_generation, self.num_generation_particles, n_components=28)
+        sh_coeffs_new = NumPyAlgorithm.pca_analysis(sh_coeffs, self.l_generation, self.num_generation_particles, n_components=60)
 
         start_time_2 = time.time()
 

@@ -47,13 +47,13 @@ class JaxParticleGeneratorNormal:
         os.makedirs(os.path.join(self.output_dir, "re_coor_normal_sampling"), exist_ok=True)
 
     def build_theta_phi_grid(self):
-        """生成采样网格"""
-        p = np.arange(0, self.M)
-        cos_theta = ((self.d / 2) - p) / (self.d / 2)
-        theta_grid = jnp.arccos(cos_theta)
+        """生成无极点端点偏差的中点等面积采样网格"""
+        p = np.arange(0, self.M, dtype=np.float64)
+        cos_theta = 1.0 - 2.0 * (p + 0.5) / self.M
+        theta_grid = jnp.arccos(np.clip(cos_theta, -1.0, 1.0))
 
-        pp = np.arange(1, self.N + 1)
-        phi_grid = 2 * jnp.pi * pp / self.N
+        pp = np.arange(0, self.N, dtype=np.float64)
+        phi_grid = 2.0 * jnp.pi * (pp + 0.5) / self.N
         return theta_grid, phi_grid
     
     def sampling_theta_phi_grid(self):
@@ -179,7 +179,7 @@ class JaxParticleGeneratorNormal:
         lg_s = self.sampling_precompute_legendre_scipy(theta_s)
 
         sh_coeffs_new = JaxAlgorithm.pca_analysis(
-            sh_coeffs_all, self.l_generation, self.num_generation_particles, n_components=28
+            sh_coeffs_all, self.l_generation, self.num_generation_particles, n_components=60
         )
 
         for i in range(0, self.num_generation_particles, batch_size_re):
