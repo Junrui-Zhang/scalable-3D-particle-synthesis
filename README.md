@@ -95,18 +95,8 @@ Evaluated on **100 real `.obj` aggregates vs. 1,000 virtual aggregates** (`L = 1
 ## Benchmarks & Visual Examples
 
 <p align="center">
-  <img src="img/SH-time-cost-N.png" alt="FSHT time cost vs N" width="600"/><br/>
-  <sub><em>FSHT time cost vs. number of particles (N).</em></sub>
-</p>
-
-<p align="center">
-  <img src="img/SH-time-cost-Np.png" alt="FSHT time cost vs Np" width="600"/><br/>
-  <sub><em>FSHT time cost vs. number of resampling points (Np).</em></sub>
-</p>
-
-<p align="center">
-  <img src="img/SH-time-cost-l.png" alt="FSHT time cost vs L" width="600"/><br/>
-  <sub><em>FSHT time cost vs. maximum spherical harmonic degree (L).</em></sub>
+  <img src="img/all-time-cost-Np.png" alt="Total time cost vs number of particles Np across sampling resolutions" width="560"/><br/>
+  <sub><em>End-to-end time cost vs. number of particles (N<sub>p</sub>) across surface sampling resolutions (10<sup>3</sup>–10<sup>5</sup> points per particle).</em></sub>
 </p>
 
 <p align="center">
