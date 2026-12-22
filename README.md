@@ -87,24 +87,36 @@ Evaluated on **100 real `.obj` aggregates vs. 1,000 virtual aggregates** (`L = 1
 | **EI** | 0.9064 ± 0.0477 | 0.9066 ± 0.0474 | 0.02% | 0.8711 | 0.4163 | PASS |
 | **FI** | 0.7565 ± 0.1285 | 0.7539 ± 0.1243 | 0.34% | 0.9348 | 0.4238 | PASS |
 
-<img src="img/validation-cdf-1x4.png" alt="CDF comparison of SI, RI, CI, EI, and FI" width="760"/>
-
-<p>
-  <img src="img/error-distribution-bar.png" alt="Mean and 1-sigma comparison" width="440"/>
-  <img src="img/visual-3d-real-vs-virtual.png" alt="3D real vs virtual aggregates" width="320"/>
+<p align="center">
+  <img src="img/validation-cdf-1x4.png" alt="CDF comparison of SI, RI, CI, EI, and FI" width="900"/><br/>
+  <sub><em>Cumulative distribution comparison of SI, RI, CI, EI, and FI (100 real vs. 1,000 virtual aggregates).</em></sub>
 </p>
 
 ## Benchmarks & Visual Examples
 
-<p>
-  <img src="img/SH-time-cost-N.png" alt="FSHT time vs N" width="250"/>
-  <img src="img/SH-time-cost-Np.png" alt="FSHT time vs Np" width="250"/>
-  <img src="img/SH-time-cost-l.png" alt="FSHT time vs L" width="250"/>
+<p align="center">
+  <img src="img/SH-time-cost-N.png" alt="FSHT time cost vs N" width="600"/><br/>
+  <sub><em>FSHT time cost vs. number of particles (N).</em></sub>
 </p>
 
-<p>
-  <img src="img/reconstruction-view.png" alt="Reconstruction view" width="375"/>
-  <img src="img/generated-particles-view.png" alt="Generated particles view" width="375"/>
+<p align="center">
+  <img src="img/SH-time-cost-Np.png" alt="FSHT time cost vs Np" width="600"/><br/>
+  <sub><em>FSHT time cost vs. number of resampling points (Np).</em></sub>
+</p>
+
+<p align="center">
+  <img src="img/SH-time-cost-l.png" alt="FSHT time cost vs L" width="600"/><br/>
+  <sub><em>FSHT time cost vs. maximum spherical harmonic degree (L).</em></sub>
+</p>
+
+<p align="center">
+  <img src="img/reconstruction-view.png" alt="Reconstruction result" width="600"/><br/>
+  <sub><em>3D particle spherical harmonic reconstruction example.</em></sub>
+</p>
+
+<p align="center">
+  <img src="img/generated-particles-view.png" alt="Generated particles" width="600"/><br/>
+  <sub><em>Generated virtual 3D particles example.</em></sub>
 </p>
 
 ## Data Availability
