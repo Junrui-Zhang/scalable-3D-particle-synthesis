@@ -6,8 +6,11 @@
 __pycache__/
 *.py[codz]
 *$py.class
-data/
-results/
+/data/
+/results/
+DEM-validation/aggregate_simulation_paper/
+DEM-validation/wenxian-DEM/
+DEM-validation/Computers_and_Geotechnics_DEM验证方案.md
 
 # C extensions
 *.so

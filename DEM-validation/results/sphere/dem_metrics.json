@@ -1,0 +1,21 @@
+{
+  "group": "sphere",
+  "avg_spheres_per_clump": 1.0,
+  "H0_mm": 72.13996419543412,
+  "porosity_n0_full": 0.44449523613590647,
+  "porosity_n0_core": 0.44949451344122127,
+  "H_final_mm": 24.42205045854715,
+  "runout_p98_mm": 65.85003793327978,
+  "runout_max_mm": 71.23251126839286,
+  "repose_angle_deg": 17.17276374054331,
+  "disp_mean_mm": 35.390068697334186,
+  "disp_max_mm": 70.88208766082784,
+  "n_subsphere_contacts": 1344,
+  "n_clump_pairs": 1344,
+  "coordination_number": 2.688,
+  "Im_mean": 0.6788331558426652,
+  "P_Im_ge_0.8": 0.45163690476190477,
+  "P_Im_ge_0.5": 0.6778273809523809,
+  "a_c_3d": 0.9801220189484732,
+  "a_c_2d_xz": 0.30133317075572297
+}
