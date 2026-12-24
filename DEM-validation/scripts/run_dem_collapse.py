@@ -27,13 +27,72 @@ import DEME
 
 
 def quat_xyzw_to_rotmat(q_xyzw: np.ndarray) -> np.ndarray:
-    """Convert quaternion [qx, qy, qz, qw] (DEME SetOwnerOriQ order) to 3x3 rotation matrix."""
+    """Convert quaternion [qx, qy, qz, qw] (DEME SetOwnerOriQ / Tracker order) to 3x3 rotation matrix."""
     qx, qy, qz, qw = q_xyzw
     return np.array([
         [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw),     2 * (qx * qz + qy * qw)],
         [2 * (qx * qy + qz * qw),     1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw)],
         [2 * (qx * qz - qy * qw),     2 * (qy * qz + qx * qw),     1 - 2 * (qx * qx + qy * qy)],
     ], dtype=np.float64)
+
+
+def quats_xyzw_to_rotmats(q_xyzw: np.ndarray) -> np.ndarray:
+    """Vectorized conversion of (N, 4) [qx, qy, qz, qw] quaternions to (N, 3, 3) rotation matrices."""
+    qx, qy, qz, qw = q_xyzw[:, 0], q_xyzw[:, 1], q_xyzw[:, 2], q_xyzw[:, 3]
+    R = np.empty((len(q_xyzw), 3, 3), dtype=np.float64)
+    R[:, 0, 0] = 1 - 2 * (qy * qy + qz * qz)
+    R[:, 0, 1] = 2 * (qx * qy - qz * qw)
+    R[:, 0, 2] = 2 * (qx * qz + qy * qw)
+    R[:, 1, 0] = 2 * (qx * qy + qz * qw)
+    R[:, 1, 1] = 1 - 2 * (qx * qx + qz * qz)
+    R[:, 1, 2] = 2 * (qy * qz - qx * qw)
+    R[:, 2, 0] = 2 * (qx * qz - qy * qw)
+    R[:, 2, 1] = 2 * (qy * qz + qx * qw)
+    R[:, 2, 2] = 1 - 2 * (qx * qx + qy * qy)
+    return R
+
+
+def build_subsphere_kinematics_arrays(specs):
+    """Flatten per-clump local sub-sphere centers for fast exact rigid-body velocity evaluation."""
+    owners, locals_idx, r_locs = [], [], []
+    for i, s in enumerate(specs):
+        c = np.asarray(s["centers"], dtype=np.float64)
+        ns = len(c)
+        owners.append(np.full(ns, i, dtype=np.int32))
+        locals_idx.append(np.arange(ns, dtype=np.int32))
+        r_locs.append(c)
+    return np.concatenate(owners), np.concatenate(locals_idx), np.vstack(r_locs)
+
+
+def compute_exact_kinematics(tracker, masses, moi, sub_owner_idx, sub_local_idx, sub_r_loc, vmax_tol=0.015):
+    """Compute exact unified-frame rigid-body max sub-sphere speed v + R(w_local x r_local)
+    and exact total kinetic energy (translational + rotational) directly from DEME.Tracker.
+
+    Bypasses DEME 3.2.0's clump_max_absv inspector coordinate bug (which computes v + R(w x (Rr))).
+    """
+    v_cm = np.asarray(tracker.Velocities(), dtype=np.float64)              # (N, 3) global
+    w_loc = np.asarray(tracker.AngularVelocitiesLocal(), dtype=np.float64) # (N, 3) local principal
+    q_xyzw = np.asarray(tracker.OrientationQuaternions(), dtype=np.float64) # (N, 4) xyzw
+
+    ke_trans = float(0.5 * np.sum(masses * np.sum(v_cm * v_cm, axis=1)))
+    ke_rot = float(0.5 * np.sum(moi * w_loc * w_loc))
+    ke_true = ke_trans + ke_rot
+
+    R = quats_xyzw_to_rotmats(q_xyzw)
+    v_rot_loc = np.cross(w_loc[sub_owner_idx], sub_r_loc)
+    v_sub = v_cm[sub_owner_idx] + np.einsum("mij,mj->mi", R[sub_owner_idx], v_rot_loc)
+    spd = np.linalg.norm(v_sub, axis=1)
+
+    imax = int(np.argmax(spd))
+    return {
+        "vmax_true_mps": float(spd[imax]),
+        "vmax_clump_id": int(sub_owner_idx[imax]),
+        "vmax_subsphere_id": int(sub_local_idx[imax]),
+        "n_subspheres_over_tol": int(np.sum(spd >= vmax_tol)),
+        "ke_true_J": ke_true,
+        "ke_trans_J": ke_trans,
+        "ke_rot_J": ke_rot,
+    }
 
 
 def generate_non_overlapping_initial_positions(
@@ -398,6 +457,16 @@ def main():
 
     batch = sim.AddClumps(templates, init_pos.tolist())
     batch.SetFamily(0)
+    tracker = sim.Track(batch)
+    moi_arr = np.array([s["moi"] for s in specs], dtype=np.float64)
+    sub_owner_idx, sub_local_idx, sub_r_loc = build_subsphere_kinematics_arrays(specs)
+
+    # Clean any stale convergence check CSVs from earlier runs
+    for p_tag in ("dep", "col"):
+        for k_chk in (1, 2, 3):
+            old_chk = os.path.join(args.output_dir, f"{p_tag}_conv_check_{k_chk}.csv")
+            if os.path.exists(old_chk):
+                os.remove(old_chk)
 
     # Analytical walls
     bc_floor = sim.AddBCPlane([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], mat_floor)
@@ -449,10 +518,13 @@ def main():
         t_b0 = time.perf_counter()
         sim.DoDynamicsThenSync(0.01)
         t_b1 = time.perf_counter() - t_b0
+        kin = compute_exact_kinematics(tracker, masses, moi_arr, sub_owner_idx, sub_local_idx, sub_r_loc, args.vmax_tol)
         sim.WriteClumpFile(os.path.join(args.output_dir, "bench_clumps.csv"))
         sim.WriteContactFile(os.path.join(args.output_dir, "bench_contacts.csv"))
         print(f"BENCHMARK: 0.01s ({int(0.01/args.dt)} steps) took {t_b1:.2f}s")
-        print(f"  vmax={insp_vmax.GetValue():.4f} m/s, zmax={insp_zmax.GetValue()*1000:.1f} mm, KE={insp_ke.GetValue():.3e} J")
+        print(f"  vmax_true={kin['vmax_true_mps']*1000:.4f} mm/s (clump={kin['vmax_clump_id']}, sub={kin['vmax_subsphere_id']}), "
+              f"vmax_deme={insp_vmax.GetValue()*1000:.4f} mm/s, "
+              f"KE_true={kin['ke_true_J']:.6e} J, KE_deme={insp_ke.GetValue():.6e} J")
         return
 
     # ==========================================
@@ -469,41 +541,57 @@ def main():
         step_t = min(chunk, args.t_deposit - t_sim)
         sim.DoDynamicsThenSync(step_t)
         t_sim += step_t
-        vmax = float(insp_vmax.GetValue())
-        ke = float(insp_ke.GetValue())
+        kin = compute_exact_kinematics(tracker, masses, moi_arr, sub_owner_idx, sub_local_idx, sub_r_loc, args.vmax_tol)
+        vmax = kin["vmax_true_mps"]
+        ke = kin["ke_true_J"]
+        vmax_deme = float(insp_vmax.GetValue())
+        ke_deme = float(insp_ke.GetValue())
         zmax = float(insp_zmax.GetValue())
         avg_c = float(sim.GetAvgSphContacts())
         wall_s = time.perf_counter() - t_a0
 
         is_quiet = (t_sim >= args.t_damp_switch + 0.10) and (vmax < args.vmax_tol) and (ke < args.ke_tol)
         dep_consec = (dep_consec + 1) if is_quiet else 0
+        if is_quiet and dep_consec <= args.consec_checks:
+            sim.WriteClumpFile(os.path.join(args.output_dir, f"dep_conv_check_{dep_consec}.csv"))
+
         dep_rows.append({
             "t_s": round(t_sim, 6),
             "wall_s": round(wall_s, 3),
             "vmax_mps": vmax,
+            "vmax_clump_id": kin["vmax_clump_id"],
+            "vmax_subsphere_id": kin["vmax_subsphere_id"],
+            "n_subspheres_over_tol": kin["n_subspheres_over_tol"],
+            "vmax_deme_buggy_mps": vmax_deme,
             "ke_J": ke,
+            "ke_deme_J": ke_deme,
             "zmax_mm": zmax * 1000.0,
             "avg_sph_contacts": avg_c,
             "quiet_consec": dep_consec,
         })
         print(
             f"  [Dep] t={t_sim:5.3f}s | wall={wall_s:5.1f}s | "
-            f"vmax={vmax*1000:6.2f} mm/s | KE={ke:.2e} J | z_max={zmax*1000:5.1f} mm | "
-            f"avg_cnt={avg_c:.2f} | ok={dep_consec}/{args.consec_checks}",
+            f"vmax_true={vmax*1000:6.2f} mm/s (c{kin['vmax_clump_id']}:s{kin['vmax_subsphere_id']}) | "
+            f"KE={ke:.2e} J | z_max={zmax*1000:5.1f} mm | avg_cnt={avg_c:.2f} | ok={dep_consec}/{args.consec_checks}",
             flush=True,
         )
         if dep_consec >= args.consec_checks:
             dep_converged = True
-            print(f"  -> Deposition CONVERGED ({args.consec_checks} consecutive checkpoints) at t={t_sim:.3f}s!")
+            print(f"  -> Deposition CONVERGED ({args.consec_checks} consecutive checkpoints, exact kinematics) at t={t_sim:.3f}s!")
             break
 
     if not dep_converged:
         print(f"  -> WARNING: Deposition reached max time t={t_sim:.3f}s without meeting convergence criteria!")
+        for k_chk in (1, 2, 3):
+            old_chk = os.path.join(args.output_dir, f"dep_conv_check_{k_chk}.csv")
+            if os.path.exists(old_chk):
+                os.remove(old_chk)
 
     write_history_csv(
         os.path.join(args.output_dir, "deposition_history.csv"),
         dep_rows,
-        ["t_s", "wall_s", "vmax_mps", "ke_J", "zmax_mm", "avg_sph_contacts", "quiet_consec"],
+        ["t_s", "wall_s", "vmax_mps", "vmax_clump_id", "vmax_subsphere_id", "n_subspheres_over_tol",
+         "vmax_deme_buggy_mps", "ke_J", "ke_deme_J", "zmax_mm", "avg_sph_contacts", "quiet_consec"],
     )
     dep_clump_csv = os.path.join(args.output_dir, "deposited_clumps.csv")
     dep_contact_csv = os.path.join(args.output_dir, "deposited_contacts.csv")
@@ -533,8 +621,11 @@ def main():
         step_t = min(chunk, args.t_collapse - t_col)
         sim.DoDynamicsThenSync(step_t)
         t_col += step_t
-        vmax = float(insp_vmax.GetValue())
-        ke = float(insp_ke.GetValue())
+        kin = compute_exact_kinematics(tracker, masses, moi_arr, sub_owner_idx, sub_local_idx, sub_r_loc, args.vmax_tol)
+        vmax = kin["vmax_true_mps"]
+        ke = kin["ke_true_J"]
+        vmax_deme = float(insp_vmax.GetValue())
+        ke_deme = float(insp_ke.GetValue())
         zmax = float(insp_zmax.GetValue())
         zmax_mm = zmax * 1000.0
         dzmax_mm = 0.0 if prev_zmax_mm is None else abs(zmax_mm - prev_zmax_mm)
@@ -542,14 +633,22 @@ def main():
         avg_c = float(sim.GetAvgSphContacts())
         wall_s = time.perf_counter() - t_b0
 
-        # Require t_col >= 0.30s, vmax < tol, ke < tol, and crest height stability dzmax < 0.05 mm per 0.025s
+        # Require t_col >= 0.30s, exact unified-frame vmax < tol, exact total KE < tol, dzmax < 0.05 mm
         is_quiet = (t_col >= 0.30) and (vmax < args.vmax_tol) and (ke < args.ke_tol) and (dzmax_mm < 0.05)
         col_consec = (col_consec + 1) if is_quiet else 0
+        if is_quiet and col_consec <= args.consec_checks:
+            sim.WriteClumpFile(os.path.join(args.output_dir, f"col_conv_check_{col_consec}.csv"))
+
         col_rows.append({
             "t_col_s": round(t_col, 6),
             "wall_s": round(wall_s, 3),
             "vmax_mps": vmax,
+            "vmax_clump_id": kin["vmax_clump_id"],
+            "vmax_subsphere_id": kin["vmax_subsphere_id"],
+            "n_subspheres_over_tol": kin["n_subspheres_over_tol"],
+            "vmax_deme_buggy_mps": vmax_deme,
             "ke_J": ke,
+            "ke_deme_J": ke_deme,
             "zmax_mm": zmax_mm,
             "dzmax_mm": dzmax_mm,
             "avg_sph_contacts": avg_c,
@@ -557,22 +656,27 @@ def main():
         })
         print(
             f"  [Col] t={t_col:5.3f}s | wall={wall_s:5.1f}s | "
-            f"vmax={vmax*1000:6.2f} mm/s | KE={ke:.2e} J | "
-            f"z_max={zmax_mm:5.1f} mm | avg_cnt={avg_c:.2f} | ok={col_consec}/{args.consec_checks}",
+            f"vmax_true={vmax*1000:6.2f} mm/s (c{kin['vmax_clump_id']}:s{kin['vmax_subsphere_id']}) | "
+            f"KE={ke:.2e} J | z_max={zmax_mm:5.1f} mm | avg_cnt={avg_c:.2f} | ok={col_consec}/{args.consec_checks}",
             flush=True,
         )
         if col_consec >= args.consec_checks:
             col_converged = True
-            print(f"  -> Collapse CONVERGED ({args.consec_checks} consecutive checkpoints) at t_col={t_col:.3f}s!")
+            print(f"  -> Collapse CONVERGED ({args.consec_checks} consecutive checkpoints, exact kinematics) at t_col={t_col:.3f}s!")
             break
 
     if not col_converged:
         print(f"  -> WARNING: Collapse reached max time t_col={t_col:.3f}s without meeting convergence criteria!")
+        for k_chk in (1, 2, 3):
+            old_chk = os.path.join(args.output_dir, f"col_conv_check_{k_chk}.csv")
+            if os.path.exists(old_chk):
+                os.remove(old_chk)
 
     write_history_csv(
         os.path.join(args.output_dir, "collapse_history.csv"),
         col_rows,
-        ["t_col_s", "wall_s", "vmax_mps", "ke_J", "zmax_mm", "dzmax_mm", "avg_sph_contacts", "quiet_consec"],
+        ["t_col_s", "wall_s", "vmax_mps", "vmax_clump_id", "vmax_subsphere_id", "n_subspheres_over_tol",
+         "vmax_deme_buggy_mps", "ke_J", "ke_deme_J", "zmax_mm", "dzmax_mm", "avg_sph_contacts", "quiet_consec"],
     )
     final_clump_csv = os.path.join(args.output_dir, "collapsed_clumps.csv")
     final_contact_csv = os.path.join(args.output_dir, "collapsed_contacts.csv")
@@ -626,13 +730,18 @@ def main():
         "deposit_converged": dep_converged,
         "deposit_stop_reason": "converged" if dep_converged else "max_time_reached",
         "deposit_final_vmax_mps": dep_last["vmax_mps"],
+        "deposit_final_vmax_clump_id": dep_last["vmax_clump_id"],
+        "deposit_final_vmax_subsphere_id": dep_last["vmax_subsphere_id"],
         "deposit_final_ke_J": dep_last["ke_J"],
         "t_collapse_used": t_col,
         "t_collapse_max": args.t_collapse,
         "collapse_converged": col_converged,
         "collapse_stop_reason": "converged" if col_converged else "max_time_reached",
         "collapse_final_vmax_mps": col_last["vmax_mps"],
+        "collapse_final_vmax_clump_id": col_last["vmax_clump_id"],
+        "collapse_final_vmax_subsphere_id": col_last["vmax_subsphere_id"],
         "collapse_final_ke_J": col_last["ke_J"],
+        "kinematics_formula": "v + R(omega_local x r_local) via DEME.Tracker",
         "H0_p98_mm": h0_p98 * 1000.0,
         "H0_max_mm": h0_max * 1000.0,
         "porosity_n0_full_nominal": n0_full,

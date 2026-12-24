@@ -25,7 +25,7 @@ import numpy as np
 import open3d as o3d
 import pandas as pd
 import pyvista as pv
-from scipy.spatial import ConvexHull
+from scipy.spatial import ConvexHull, SphericalVoronoi
 import trimesh
 
 pv.OFF_SCREEN = True
@@ -38,6 +38,22 @@ from analyze_phase1_real import (
     get_rotmats,
     compute_contact_metrics,
     analyze_result_dir,
+)
+from plot_style import (
+    COLLAPSE_DISP_CMAP,
+    GROUP_ORDER,
+    GROUP_STYLE,
+    WIDTH_SINGLE_MM,
+    WIDTH_1P5_MM,
+    WIDTH_FULL_MM,
+    FONT_SUBFIG_PT,
+    FONT_LABEL_PT,
+    FONT_TICK_PT,
+    FONT_LEGEND_PT,
+    mm_to_in,
+    apply_pub_style,
+    serif_label_kwargs,
+    crop_images_uniform,
 )
 
 
@@ -131,7 +147,7 @@ def render_collapse_panel_pyvista(poly, x_max_mm, z_max_mm, clim=(0.0, 50.0), cm
 
     pl.add_mesh(
         poly, scalars="disp_mm", cmap=cmap, clim=clim, smooth_shading=True,
-        ambient=0.28, diffuse=0.72, specular=0.12, specular_power=18, show_scalar_bar=False,
+        ambient=0.38, diffuse=0.62, specular=0.12, specular_power=18, show_scalar_bar=False,
     )
     pl.enable_parallel_projection()
     cx, cz = 0.5 * x_max_mm, 0.5 * z_max_mm
@@ -160,44 +176,43 @@ def render_column_panel_pyvista(poly, x_max_mm=15.0, z_max_mm=78.0, cmap="viridi
     return img
 
 
-def build_3d_spherical_histogram_mesh(normals, n_theta=12, n_phi=24):
-    N_sym = np.vstack([normals, -normals])
-    theta = np.arccos(np.clip(N_sym[:, 2], -1.0, 1.0))
-    phi = np.mod(np.arctan2(N_sym[:, 1], N_sym[:, 0]), 2.0 * np.pi)
-    t_edges = np.arccos(np.linspace(1.0, -1.0, n_theta + 1))
-    p_edges = np.linspace(0.0, 2.0 * np.pi, n_phi + 1)
-    counts, _, _ = np.histogram2d(theta, phi, bins=[t_edges, p_edges])
-    vals = counts / max(len(N_sym), 1) * (n_theta * n_phi * 10.0)
+def build_3d_spherical_histogram_mesh(normals, subdiv=2):
+    """Build isotropic equal-solid-angle 3D geodesic Voronoi rose diagram (162 hex/pent cells on S^2).
 
-    def sph2cart(r, th, ph):
-        st = np.sin(th)
-        return np.array([r * st * np.cos(ph), r * st * np.sin(ph), r * np.cos(th)], dtype=np.float64)
+    Eliminates latitude-longitude polar cap singularities while displaying exact directional contact
+    density E(n) = 4*pi * count / (N_sym * dOmega_cell), where E(n) = 1.0 corresponds to isotropy.
+    """
+    ico = trimesh.creation.icosphere(subdivisions=subdiv, radius=1.0)
+    sites = np.asarray(ico.vertices, dtype=np.float64)
+    sites /= np.linalg.norm(sites, axis=1, keepdims=True)
+    sv = SphericalVoronoi(sites)
+    sv.sort_vertices_of_regions()
+    areas = sv.calculate_areas()
+
+    N_sym = np.vstack([normals, -normals])
+    assign = np.argmax(N_sym @ sites.T, axis=1)
+    counts = np.bincount(assign, minlength=len(sites)).astype(np.float64)
+    vals = (4.0 * np.pi) * counts / (max(len(N_sym), 1) * areas)
 
     all_pts, all_faces, cell_vals = [], [], []
     v_off = 0
-    for it in range(n_theta):
-        t0, t1 = t_edges[it], t_edges[it + 1]
-        for ip in range(n_phi):
-            p0, p1 = p_edges[ip], p_edges[ip + 1]
-            r = float(vals[it, ip])
-            if r < 0.05:
-                continue
-            r0 = 0.02
-            pts = np.array([
-                sph2cart(r0, t0, p0), sph2cart(r0, t0, p1), sph2cart(r0, t1, p1), sph2cart(r0, t1, p0),
-                sph2cart(r, t0, p0),  sph2cart(r, t0, p1),  sph2cart(r, t1, p1),  sph2cart(r, t1, p0),
-            ], dtype=np.float32)
-            all_pts.append(pts)
-            all_faces.extend([
-                [4, v_off + 4, v_off + 5, v_off + 6, v_off + 7],
-                [4, v_off + 0, v_off + 1, v_off + 5, v_off + 4],
-                [4, v_off + 1, v_off + 2, v_off + 6, v_off + 5],
-                [4, v_off + 2, v_off + 3, v_off + 7, v_off + 6],
-                [4, v_off + 3, v_off + 0, v_off + 4, v_off + 7],
-                [4, v_off + 0, v_off + 3, v_off + 2, v_off + 1],
-            ])
-            cell_vals.extend([r] * 6)
-            v_off += 8
+    for ci, reg in enumerate(sv.regions):
+        r = float(vals[ci])
+        if r < 0.02:
+            continue
+        poly_u = sv.vertices[reg]
+        k = len(poly_u)
+        r0 = 0.02
+        pts_in = (poly_u * r0).astype(np.float32)
+        pts_out = (poly_u * r).astype(np.float32)
+        all_pts.append(np.vstack([pts_in, pts_out]))
+        all_faces.append([k] + [v_off + k + j for j in range(k)])
+        all_faces.append([k] + [v_off + (k - 1 - j) for j in range(k)])
+        for j in range(k):
+            jn = (j + 1) % k
+            all_faces.append([4, v_off + j, v_off + jn, v_off + k + jn, v_off + k + j])
+        cell_vals.extend([r] * (k + 2))
+        v_off += 2 * k
 
     mesh = pv.PolyData(np.vstack(all_pts), np.concatenate(all_faces).astype(np.int64))
     mesh.cell_data["freq"] = np.array(cell_vals, dtype=np.float32)
@@ -205,7 +220,7 @@ def build_3d_spherical_histogram_mesh(normals, n_theta=12, n_phi=24):
 
 
 def render_3d_fabric_panel(normals, vmax_shared, win_size=(700, 700)):
-    mesh, _ = build_3d_spherical_histogram_mesh(normals, n_theta=12, n_phi=24)
+    mesh, _ = build_3d_spherical_histogram_mesh(normals, subdiv=2)
     pl = pv.Plotter(off_screen=True, window_size=win_size)
     pl.set_background("white")
     pl.add_mesh(
@@ -224,45 +239,39 @@ def render_3d_fabric_panel(normals, vmax_shared, win_size=(700, 700)):
 
 def plot_convergence_history(gdata, out_dir):
     """Plot deposition & collapse v_max(t) and total KE(t) proving strict convergence for all 3 groups."""
-    styles = {
-        "sphere": {"color": "#E64B35", "ls": "--", "label": "Sphere"},
-        "real":   {"color": "#222222", "ls": "-",  "label": "Real"},
-        "virtual":{"color": "#3C5488", "ls": "-.", "label": "Virtual"},
-    }
-    fig, axes = plt.subplots(2, 2, figsize=(10.5, 6.2), dpi=300, facecolor="white")
+    fig, axes = plt.subplots(2, 2, figsize=mm_to_in(WIDTH_FULL_MM, 104.0), dpi=300, facecolor="white")
 
-    for g in ("sphere", "real", "virtual"):
-        st = styles[g]
+    for g in GROUP_ORDER:
+        st = GROUP_STYLE[g]
         dep_h = gdata[g]["dep_hist"]
         col_h = gdata[g]["col_hist"]
 
-        axes[0, 0].semilogy(dep_h["t_s"], dep_h["vmax_mps"] * 1000.0, color=st["color"], ls=st["ls"], lw=1.7, label=st["label"])
-        axes[1, 0].semilogy(dep_h["t_s"], np.maximum(dep_h["ke_J"], 1e-12), color=st["color"], ls=st["ls"], lw=1.7, label=st["label"])
-        axes[0, 1].semilogy(col_h["t_col_s"], col_h["vmax_mps"] * 1000.0, color=st["color"], ls=st["ls"], lw=1.7, label=st["label"])
-        axes[1, 1].semilogy(col_h["t_col_s"], np.maximum(col_h["ke_J"], 1e-12), color=st["color"], ls=st["ls"], lw=1.7, label=st["label"])
+        axes[0, 0].semilogy(dep_h["t_s"], dep_h["vmax_mps"] * 1000.0, color=st["color"], ls=st["ls"], lw=1.2, label=st["name"])
+        axes[1, 0].semilogy(dep_h["t_s"], np.maximum(dep_h["ke_J"], 1e-12), color=st["color"], ls=st["ls"], lw=1.2, label=st["name"])
+        axes[0, 1].semilogy(col_h["t_col_s"], col_h["vmax_mps"] * 1000.0, color=st["color"], ls=st["ls"], lw=1.2, label=st["name"])
+        axes[1, 1].semilogy(col_h["t_col_s"], np.maximum(col_h["ke_J"], 1e-12), color=st["color"], ls=st["ls"], lw=1.2, label=st["name"])
 
     for c_i in (0, 1):
-        axes[0, c_i].axhline(15.0, color="#00A087", ls=":", lw=1.4, label="Threshold (15 mm/s)")
-        axes[1, c_i].axhline(5e-7, color="#00A087", ls=":", lw=1.4, label="Threshold (5e-7 J)")
+        axes[0, c_i].axhline(15.0, color="#00A087", ls=":", lw=1.1, label="Threshold (15 mm/s)")
+        axes[1, c_i].axhline(5e-7, color="#00A087", ls=":", lw=1.1, label=r"Threshold ($5\times 10^{-7}$ J)")
 
-    axes[0, 0].set_title("(a) Phase A: Deposition $v_{\\max}(t)$", fontsize=9.5, fontweight="bold")
-    axes[0, 1].set_title("(b) Phase B: Collapse $v_{\\max}(t)$", fontsize=9.5, fontweight="bold")
-    axes[1, 0].set_title("(c) Phase A: Deposition Total $E_k(t)$", fontsize=9.5, fontweight="bold")
-    axes[1, 1].set_title("(d) Phase B: Collapse Total $E_k(t)$", fontsize=9.5, fontweight="bold")
+    axes[0, 0].set_ylabel(r"Max speed $v_{\mathrm{max}}$ (mm/s)", fontsize=FONT_LABEL_PT)
+    axes[1, 0].set_ylabel(r"Total kinetic energy $E_k$ (J)", fontsize=FONT_LABEL_PT)
+    axes[0, 0].set_xlabel(r"Deposition time $t$ (s)", fontsize=FONT_LABEL_PT)
+    axes[0, 1].set_xlabel(r"Collapse time $t_{\mathrm{col}}$ (s)", fontsize=FONT_LABEL_PT)
+    axes[1, 0].set_xlabel(r"Deposition time $t$ (s)", fontsize=FONT_LABEL_PT)
+    axes[1, 1].set_xlabel(r"Collapse time $t_{\mathrm{col}}$ (s)", fontsize=FONT_LABEL_PT)
 
-    axes[0, 0].set_ylabel("Max sub-sphere speed (mm/s)", fontsize=9, fontweight="bold")
-    axes[1, 0].set_ylabel("Total kinetic energy (J)", fontsize=9, fontweight="bold")
-    axes[1, 0].set_xlabel("Deposition time $t$ (s)", fontsize=9, fontweight="bold")
-    axes[1, 1].set_xlabel("Collapse time $t_{\\mathrm{col}}$ (s)", fontsize=9, fontweight="bold")
+    sub_labels = ["(a)", "(b)", "(c)", "(d)"]
+    for ax, sl in zip(axes.flat, sub_labels):
+        ax.grid(True, which="both", ls="--", alpha=0.35, lw=0.45)
+        ax.tick_params(direction="in", labelsize=FONT_TICK_PT)
+        ax.legend(fontsize=6.8, loc="upper right", frameon=True, handlelength=2.0, borderpad=0.35, labelspacing=0.25)
+        ax.text(0.5, -0.33, sl, transform=ax.transAxes, ha="center", va="top", **serif_label_kwargs())
 
-    for ax in axes.flat:
-        ax.grid(True, which="both", ls="--", alpha=0.35)
-        ax.tick_params(direction="in", labelsize=8)
-        ax.legend(fontsize=7.8, loc="upper right", frameon=True)
-
-    plt.tight_layout()
+    fig.subplots_adjust(left=0.095, right=0.985, top=0.975, bottom=0.145, wspace=0.18, hspace=0.46)
     for ext in ("pdf", "png"):
-        fig.savefig(os.path.join(out_dir, f"fig_convergence_history.{ext}"), dpi=300, bbox_inches="tight", pad_inches=0.04)
+        fig.savefig(os.path.join(out_dir, f"fig_convergence_history.{ext}"), dpi=300)
     plt.close(fig)
     print("Saved fig_convergence_history.pdf / .png")
 
@@ -272,6 +281,8 @@ def main():
     parser.add_argument("--base_res", default="DEM-validation/results")
     parser.add_argument("--out_dir", default="DEM-validation/results/comparison")
     parser.add_argument("--skip_3d_render", action="store_true")
+    parser.add_argument("--only_fig13", action="store_true", help="Only re-render fig13_collapse_3d_slopes.")
+    parser.add_argument("--only_fig14", action="store_true", help="Only re-render fig14b and fig14_combined.")
     args = parser.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -400,172 +411,198 @@ def main():
         f.write("\n".join(md_lines) + "\n")
     print("\n".join(md_lines))
 
+    # Apply unified Computers and Geotechnics 1:1 publication style
+    apply_pub_style()
+    sub_abc = {"sphere": "(a)", "real": "(b)", "virtual": "(c)"}
+
     # Plot convergence curves
-    plt.rcParams.update({"font.family": "sans-serif", "font.size": 9, "figure.dpi": 300})
     plot_convergence_history(gdata, args.out_dir)
 
-    # Plot Fig. 14a: Exact Elastic Friction Mobilization I_m
+    # Plot Fig. 14a: Exact Elastic Friction Mobilization I_m (Elsevier single-column 90 mm, 1:1)
     bins = np.linspace(0.0, 1.0, 21)
     centers = 0.5 * (bins[:-1] + bins[1:])
-    styles = {
-        "sphere": {"color": "#E64B35", "marker": "^", "ls": "--", "label": "Sphere"},
-        "real":   {"color": "#222222", "marker": "s", "ls": "-",  "label": "Real"},
-        "virtual":{"color": "#3C5488", "marker": "o", "ls": "-.", "label": "Virtual"},
-    }
-    fig, ax = plt.subplots(figsize=(5.2, 3.9), dpi=300, facecolor="white")
+    fig, ax = plt.subplots(figsize=mm_to_in(WIDTH_SINGLE_MM, 68.0), dpi=300, facecolor="white")
     for g in groups:
         im_vals = gdata[g]["c_col"]["Im"]
         hist, _ = np.histogram(im_vals, bins=bins)
         prob = hist / max(hist.sum(), 1) * 100.0
-        st = styles[g]
-        p80 = gdata[g]["dm"]["P_Im_ge_0.8"] * 100.0
+        st = GROUP_STYLE[g]
         ax.plot(
             centers, prob, color=st["color"], marker=st["marker"], linestyle=st["ls"],
-            lw=1.7, ms=5.0, markerfacecolor="white", markeredgewidth=1.3,
-            label=f"{st['label']} ($P(I_m\\geq 0.8)={p80:.1f}\\%$)",
+            lw=1.25, ms=3.8, markerfacecolor="white", markeredgewidth=1.0,
+            label=st["name"],
         )
     ax.axvspan(0.8, 1.0, color="#E64B35", alpha=0.08)
     ax.set_xlim(0.0, 1.02)
     ax.set_ylim(0.0, None)
-    ax.set_xlabel("Elastic friction mobilization index, $I_m = f_t^e / (\\mu f_n^e)$", fontsize=9.5, fontweight="bold")
-    ax.set_ylabel("Probability (%)", fontsize=9.5, fontweight="bold")
-    ax.grid(True, ls="--", alpha=0.45)
-    ax.tick_params(direction="in", labelsize=8.5)
-    ax.legend(loc="upper left", fontsize=8.2, frameon=True)
-    plt.tight_layout()
+    ax.set_xlabel(r"$I_m$", fontsize=FONT_LABEL_PT)
+    ax.set_ylabel("Probability (%)", fontsize=FONT_LABEL_PT)
+    ax.grid(True, ls="--", alpha=0.45, lw=0.5)
+    ax.tick_params(direction="in", labelsize=FONT_TICK_PT)
+    ax.legend(loc="upper left", fontsize=FONT_LEGEND_PT, frameon=True, handlelength=2.2)
+    fig.subplots_adjust(left=0.155, right=0.965, top=0.965, bottom=0.155)
     for ext in ("pdf", "png"):
-        fig.savefig(os.path.join(args.out_dir, f"fig14a_mobilization_Im.{ext}"), dpi=300, bbox_inches="tight", pad_inches=0.04)
+        fig.savefig(os.path.join(args.out_dir, f"fig14a_mobilization_Im.{ext}"), dpi=300)
     plt.close(fig)
     print("Saved fig14a_mobilization_Im.pdf / .png")
 
     if args.skip_3d_render:
         return
 
-    # 3D PyVista renderings (Fig. 13, Fig. S1, Fig. 14b, Fig. 14 combined)
-    print("\nLoading true 3D stone meshes for PyVista publication rendering...")
-    real_tpls = load_decimated_real_templates("data/generation", target_tris=320)
-    virt_tpls = load_lightweight_virtual_templates("results/generation/re_coor_fibonacci_sampling", n_verts=220)
-    tpl_map = {"sphere": None, "real": real_tpls, "virtual": virt_tpls}
+    if not args.only_fig14:
+        # 3D PyVista renderings (Fig. 13, Fig. S1)
+        print("\nLoading true 3D stone meshes for PyVista publication rendering...")
+        real_tpls = load_decimated_real_templates("data/generation", target_tris=320)
+        virt_tpls = load_lightweight_virtual_templates("results/generation/re_coor_fibonacci_sampling", n_verts=220)
+        tpl_map = {"sphere": None, "real": real_tpls, "virtual": virt_tpls}
 
-    x_max_shared = float(np.ceil(max(gdata[g]["dm"]["runout_max_sub_mm"] for g in groups) / 5.0) * 5.0)
-    x_max_shared = min(max(x_max_shared, 65.0), 95.0)
-    z_max_shared = 40.0
-    disp_vmax = float(np.ceil(max(np.percentile(gdata[g]["disp_mm"], 98) for g in groups) / 5.0) * 5.0)
-    disp_vmax = min(max(disp_vmax, 45.0), 75.0)
+        x_max_shared = float(np.ceil(max(gdata[g]["dm"]["runout_max_sub_mm"] for g in groups) / 5.0) * 5.0)
+        x_max_shared = min(max(x_max_shared, 65.0), 95.0)
+        z_max_shared = 40.0
+        disp_vmax = float(np.ceil(max(np.percentile(gdata[g]["disp_mm"], 98) for g in groups) / 5.0) * 5.0)
+        disp_vmax = min(max(disp_vmax, 45.0), 75.0)
 
-    col_imgs, dep_imgs = {}, {}
-    for g in groups:
-        poly_col = build_combined_pyvista_mesh(g, gdata[g]["df_col"], gdata[g]["meta"], tpl_map[g], gdata[g]["disp_mm"])
-        col_imgs[g] = render_collapse_panel_pyvista(
-            poly_col, x_max_mm=x_max_shared, z_max_mm=z_max_shared, clim=(0.0, disp_vmax), cmap="turbo", win_size=(1200, 680)
-        )
-        z_dep_mm = gdata[g]["df_dep"]["Z"].values * 1000.0
-        poly_dep = build_combined_pyvista_mesh(g, gdata[g]["df_dep"], gdata[g]["meta"], tpl_map[g], z_dep_mm)
-        dep_imgs[g] = render_column_panel_pyvista(poly_dep, x_max_mm=15.0, z_max_mm=78.0, cmap="viridis", win_size=(420, 960))
+        col_imgs, dep_imgs = {}, {}
+        for g in groups:
+            poly_col = build_combined_pyvista_mesh(g, gdata[g]["df_col"], gdata[g]["meta"], tpl_map[g], gdata[g]["disp_mm"])
+            col_imgs[g] = render_collapse_panel_pyvista(
+                poly_col, x_max_mm=x_max_shared, z_max_mm=z_max_shared, clim=(0.0, disp_vmax),
+                cmap=COLLAPSE_DISP_CMAP, win_size=(1200, 680),
+            )
+            if not args.only_fig13:
+                z_dep_mm = gdata[g]["df_dep"]["Z"].values * 1000.0
+                poly_dep = build_combined_pyvista_mesh(g, gdata[g]["df_dep"], gdata[g]["meta"], tpl_map[g], z_dep_mm)
+                dep_imgs[g] = render_column_panel_pyvista(poly_dep, x_max_mm=15.0, z_max_mm=78.0, cmap="viridis", win_size=(420, 960))
 
-    fig, axes = plt.subplots(1, 3, figsize=(13.2, 3.3), dpi=300, facecolor="white")
-    for idx, g in enumerate(groups):
-        ax = axes[idx]
-        ax.imshow(col_imgs[g])
-        ax.set_xticks([]); ax.set_yticks([])
-        for sp in ax.spines.values():
-            sp.set_visible(False)
-        tr = gdata[g]["dm"]["repose_angle_multibin_mean_deg"]
-        l98 = gdata[g]["dm"]["runout_p98_sub_mm"]
-        ax.set_xlabel(f"{titles[g]}  ($\\theta_r = {tr:.1f}^\\circ$, $L_{{98}} = {l98:.1f}$ mm)", fontsize=9.5, fontweight="bold", labelpad=5)
-    fig.subplots_adjust(left=0.01, right=0.91, top=0.97, bottom=0.14, wspace=0.03)
-    cax = fig.add_axes([0.925, 0.19, 0.016, 0.72])
-    sm = cm.ScalarMappable(cmap=cm.turbo, norm=Normalize(vmin=0.0, vmax=disp_vmax))
-    sm.set_array([])
-    cbar = fig.colorbar(sm, cax=cax)
-    cbar.set_label("Displacement (mm)", fontsize=9, fontweight="bold")
-    cbar.ax.tick_params(labelsize=8)
-    for ext in ("pdf", "png"):
-        fig.savefig(os.path.join(args.out_dir, f"fig13_collapse_3d_slopes.{ext}"), dpi=300, bbox_inches="tight", pad_inches=0.04)
-    plt.close(fig)
-    print("Saved fig13_collapse_3d_slopes.pdf / .png")
+        # Uniform tight cropping preserves identical physical scales across (a), (b), (c)
+        col_imgs = crop_images_uniform(col_imgs, pad_px=2, white_thresh=250)
+        if not args.only_fig13:
+            dep_imgs = crop_images_uniform(dep_imgs, pad_px=6, white_thresh=250)
 
-    fig, axes = plt.subplots(1, 3, figsize=(7.5, 4.6), dpi=300, facecolor="white")
-    for idx, g in enumerate(groups):
-        ax = axes[idx]
-        ax.imshow(dep_imgs[g])
-        ax.set_xticks([]); ax.set_yticks([])
-        for sp in ax.spines.values():
-            sp.set_visible(False)
-        h0 = gdata[g]["dm"]["H0_mm"]
-        n0 = gdata[g]["dm"]["porosity_n0_core_union_clipped"]
-        ax.set_xlabel(f"{titles[g]}\n$H_0={h0:.1f}$ mm, $n_0^{{\\mathrm{{union}}}}={n0:.3f}$", fontsize=8.5, fontweight="bold", labelpad=4)
-    plt.tight_layout()
-    for ext in ("pdf", "png"):
-        fig.savefig(os.path.join(args.out_dir, f"fig_deposition_3d_columns.{ext}"), dpi=300, bbox_inches="tight", pad_inches=0.04)
-    plt.close(fig)
-    print("Saved fig_deposition_3d_columns.pdf / .png")
+        # Fig. 13: 3D Collapsed Slopes (full cas-sc textwidth 164 mm, 1:1)
+        fig, axes = plt.subplots(1, 3, figsize=mm_to_in(WIDTH_FULL_MM, 37.0), dpi=300, facecolor="white")
+        for idx, g in enumerate(groups):
+            ax = axes[idx]
+            ax.imshow(col_imgs[g])
+            ax.set_xticks([]); ax.set_yticks([])
+            for sp in ax.spines.values():
+                sp.set_visible(False)
+            tr = gdata[g]["dm"]["repose_angle_multibin_mean_deg"]
+            l98 = gdata[g]["dm"]["runout_p98_sub_mm"]
+            ax.text(
+                0.96, 0.91,
+                f"$\\theta_r = {tr:.1f}$°\n$L_{{98}} = {l98:.1f}$ mm",
+                transform=ax.transAxes, ha="right", va="top",
+                fontsize=FONT_LABEL_PT - 0.5,
+            )
+            ax.text(0.5, -0.08, sub_abc[g], transform=ax.transAxes, ha="center", va="top", **serif_label_kwargs())
+        fig.subplots_adjust(left=0.008, right=0.905, top=0.965, bottom=0.20, wspace=0.045)
+        cax = fig.add_axes([0.918, 0.21, 0.015, 0.74])
+        sm = cm.ScalarMappable(cmap=COLLAPSE_DISP_CMAP, norm=Normalize(vmin=0.0, vmax=disp_vmax))
+        sm.set_array([])
+        cbar = fig.colorbar(sm, cax=cax)
+        cbar.set_label("Displacement (mm)", fontsize=FONT_LABEL_PT - 0.5, labelpad=3)
+        cbar.ax.tick_params(labelsize=FONT_TICK_PT, length=2.2, width=0.6)
+        for ext in ("pdf", "png"):
+            fig.savefig(os.path.join(args.out_dir, f"fig13_collapse_3d_slopes.{ext}"), dpi=300)
+        plt.close(fig)
+        print("Saved fig13_collapse_3d_slopes.pdf / .png")
 
-    # 3D Contact Fabric
-    vmax_list = [build_3d_spherical_histogram_mesh(gdata[g]["c_col"]["normals"], n_theta=12, n_phi=24)[1] for g in groups]
-    vmax_fab = float(np.ceil(max(vmax_list) / 5.0) * 5.0)
+        if args.only_fig13:
+            return
+
+        # Fig. Deposition 3D Columns (120 mm x 76 mm, 1:1; ONLY (a), (b), (c) in Times New Roman at bottom)
+        fig, axes = plt.subplots(1, 3, figsize=mm_to_in(120.0, 76.0), dpi=300, facecolor="white")
+        for idx, g in enumerate(groups):
+            ax = axes[idx]
+            ax.imshow(dep_imgs[g])
+            ax.set_xticks([]); ax.set_yticks([])
+            for sp in ax.spines.values():
+                sp.set_visible(False)
+            ax.text(0.5, -0.035, sub_abc[g], transform=ax.transAxes, ha="center", va="top", **serif_label_kwargs())
+        fig.subplots_adjust(left=0.02, right=0.98, top=0.98, bottom=0.10, wspace=0.08)
+        for ext in ("pdf", "png"):
+            fig.savefig(os.path.join(args.out_dir, f"fig_deposition_3d_columns.{ext}"), dpi=300)
+        plt.close(fig)
+        print("Saved fig_deposition_3d_columns.pdf / .png")
+
+    # 3D Contact Fabric (full cas-sc textwidth 164 mm, 1:1)
+    # Below each plot: a_c in sans-serif; at very bottom below a_c: (a), (b), (c) in Times New Roman
+    vmax_list = [build_3d_spherical_histogram_mesh(gdata[g]["c_col"]["normals"], subdiv=2)[1] for g in groups]
+    vmax_fab = float(np.ceil(max(vmax_list) / 0.5) * 0.5)
     fab_imgs = {g: render_3d_fabric_panel(gdata[g]["c_col"]["normals"], vmax_shared=vmax_fab) for g in groups}
+    fab_imgs = crop_images_uniform(fab_imgs, pad_px=6, white_thresh=250)
 
-    fig, axes = plt.subplots(1, 3, figsize=(10.6, 3.4), dpi=300, facecolor="white")
+    fig, axes = plt.subplots(1, 3, figsize=mm_to_in(WIDTH_FULL_MM, 58.0), dpi=300, facecolor="white")
     for idx, g in enumerate(groups):
         ax = axes[idx]
         ax.imshow(fab_imgs[g])
         ax.set_xticks([]); ax.set_yticks([])
         for sp in ax.spines.values():
             sp.set_visible(False)
-        ax.set_xlabel(f"{titles[g]}  ($a_c = {gdata[g]['dm']['a_c_3d']:.2f}$)", fontsize=9.5, fontweight="bold", labelpad=4)
-    fig.subplots_adjust(left=0.01, right=0.90, top=0.97, bottom=0.12, wspace=0.02)
-    cax = fig.add_axes([0.92, 0.16, 0.018, 0.76])
+        ac_val = gdata[g]["dm"]["a_c_3d"]
+        ax.text(0.5, -0.03, f"$a_c = {ac_val:.2f}$", transform=ax.transAxes, ha="center", va="top", fontsize=FONT_LABEL_PT)
+        ax.text(0.5, -0.155, sub_abc[g], transform=ax.transAxes, ha="center", va="top", **serif_label_kwargs())
+    fig.subplots_adjust(left=0.01, right=0.895, top=0.97, bottom=0.22, wspace=0.05)
+    cax = fig.add_axes([0.912, 0.23, 0.015, 0.72])
     sm_g = cm.ScalarMappable(cmap=cm.gray, norm=Normalize(vmin=0.0, vmax=vmax_fab))
     sm_g.set_array([])
     cbar_g = fig.colorbar(sm_g, cax=cax)
-    cbar_g.set_label("Normalized contact count", fontsize=8.5, fontweight="bold")
-    cbar_g.ax.tick_params(labelsize=8)
+    cbar_g.set_label("Normalized contact density", fontsize=FONT_LABEL_PT - 0.5, labelpad=3)
+    cbar_g.ax.tick_params(labelsize=FONT_TICK_PT, length=2.2, width=0.6)
     for ext in ("pdf", "png"):
-        fig.savefig(os.path.join(args.out_dir, f"fig14b_3d_contact_fabric.{ext}"), dpi=300, bbox_inches="tight", pad_inches=0.04)
+        fig.savefig(os.path.join(args.out_dir, f"fig14b_3d_contact_fabric.{ext}"), dpi=300)
     plt.close(fig)
     print("Saved fig14b_3d_contact_fabric.pdf / .png")
 
-    # Combined Fig. 14
-    fig = plt.figure(figsize=(13.5, 3.7), dpi=300, facecolor="white")
-    gs = fig.add_gridspec(1, 5, width_ratios=[1.55, 1.0, 1.0, 1.0, 0.08], wspace=0.08)
+    # Combined Fig. 14 (full cas-sc textwidth 164 mm, 1:1)
+    fig = plt.figure(figsize=mm_to_in(WIDTH_FULL_MM, 52.0), dpi=300, facecolor="white")
+    gs = fig.add_gridspec(1, 5, width_ratios=[1.65, 1.0, 1.0, 1.0, 0.075], wspace=0.10)
     ax_im = fig.add_subplot(gs[0, 0])
     for g in groups:
         im_vals = gdata[g]["c_col"]["Im"]
         hist, _ = np.histogram(im_vals, bins=bins)
         prob = hist / max(hist.sum(), 1) * 100.0
-        st = styles[g]
-        p80 = gdata[g]["dm"]["P_Im_ge_0.8"] * 100.0
+        st = GROUP_STYLE[g]
         ax_im.plot(
             centers, prob, color=st["color"], marker=st["marker"], linestyle=st["ls"],
-            lw=1.6, ms=4.5, markerfacecolor="white", markeredgewidth=1.2,
-            label=f"{st['label']} ({p80:.1f}%)",
+            lw=1.15, ms=3.2, markerfacecolor="white", markeredgewidth=0.9,
+            label=st["name"],
         )
     ax_im.axvspan(0.8, 1.0, color="#E64B35", alpha=0.08)
     ax_im.set_xlim(0.0, 1.02)
     ax_im.set_ylim(0.0, None)
-    ax_im.set_xlabel("Elastic mobilization index $I_m$", fontsize=9, fontweight="bold")
-    ax_im.set_ylabel("Probability (%)", fontsize=9, fontweight="bold")
-    ax_im.set_title("(a) Elastic mobilization $I_m$", fontsize=9.5, fontweight="bold", pad=6)
-    ax_im.grid(True, ls="--", alpha=0.45)
-    ax_im.tick_params(direction="in", labelsize=8)
-    ax_im.legend(loc="upper left", fontsize=7.8, title="Group ($I_m \\geq 0.8$)", title_fontsize=7.8, frameon=True)
+    ax_im.set_xlabel(r"$I_m$", fontsize=FONT_LABEL_PT - 0.5, labelpad=2)
+    ax_im.set_ylabel("Probability (%)", fontsize=FONT_LABEL_PT - 0.5, labelpad=2)
+    ax_im.grid(True, ls="--", alpha=0.45, lw=0.45)
+    ax_im.tick_params(direction="in", labelsize=FONT_TICK_PT - 0.5)
+    ax_im.legend(loc="upper left", fontsize=6.5, frameon=True, handlelength=1.8, borderpad=0.3, labelspacing=0.2)
 
-    fab_titles = {"sphere": "(b) Sphere", "real": "(c) Real", "virtual": "(d) Virtual"}
+    fab_sub = {"sphere": "(b)", "real": "(c)", "virtual": "(d)"}
+    fab_axes = []
     for idx, g in enumerate(groups):
         ax_f = fig.add_subplot(gs[0, idx + 1])
         ax_f.imshow(fab_imgs[g])
         ax_f.set_xticks([]); ax_f.set_yticks([])
         for sp in ax_f.spines.values():
             sp.set_visible(False)
-        ax_f.set_title(f"{fab_titles[g]} ($a_c={gdata[g]['dm']['a_c_3d']:.2f}$)", fontsize=9.2, fontweight="bold", pad=6)
+        ax_f.text(0.5, -0.05, f"$a_c = {gdata[g]['dm']['a_c_3d']:.2f}$", transform=ax_f.transAxes, ha="center", va="top", fontsize=FONT_LABEL_PT - 0.5)
+        fab_axes.append((ax_f, fab_sub[g]))
     cax_c = fig.add_subplot(gs[0, 4])
     cbar_c = fig.colorbar(sm_g, cax=cax_c)
-    cbar_c.set_label("Norm. contact count", fontsize=8.5, fontweight="bold")
-    cbar_c.ax.tick_params(labelsize=7.8)
-    fig.subplots_adjust(left=0.05, right=0.95, top=0.88, bottom=0.14)
+    cbar_c.set_label("Normalized contact density", fontsize=FONT_LABEL_PT - 0.5, labelpad=3)
+    cbar_c.ax.tick_params(labelsize=FONT_TICK_PT - 0.5, length=2.0, width=0.6)
+    fig.subplots_adjust(left=0.068, right=0.925, top=0.96, bottom=0.25)
+
+    # Align (a), (b), (c), (d) along a shared bottom baseline in figure coordinates
+    y_sub = 0.035
+    fig.text(ax_im.get_position().x0 + 0.5 * ax_im.get_position().width, y_sub, "(a)", ha="center", va="bottom", **serif_label_kwargs())
+    for ax_f, lbl in fab_axes:
+        pos = ax_f.get_position()
+        fig.text(pos.x0 + 0.5 * pos.width, y_sub, lbl, ha="center", va="bottom", **serif_label_kwargs())
+
     for ext in ("pdf", "png"):
-        fig.savefig(os.path.join(args.out_dir, f"fig14_combined_im_and_fabric.{ext}"), dpi=300, bbox_inches="tight", pad_inches=0.04)
+        fig.savefig(os.path.join(args.out_dir, f"fig14_combined_im_and_fabric.{ext}"), dpi=300)
     plt.close(fig)
     print("Saved fig14_combined_im_and_fabric.pdf / .png")
     print(f"\nALL PLAN A OUTPUTS COMPLETED in {args.out_dir}!")

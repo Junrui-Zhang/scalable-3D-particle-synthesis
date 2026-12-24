@@ -241,26 +241,74 @@ def compute_repose_angle_multibin(x_m, z_top_m, bin_widths=BIN_WIDTHS_MM):
     }
 
 
-def compute_csv_kinetic_energy(df_state: pd.DataFrame, meta) -> dict:
-    """Independently compute translational + rotational kinetic energy and max centroid speed from CSV."""
+def compute_csv_kinetic_energy_and_speed(df_state: pd.DataFrame, meta, group: str, tpl_data) -> dict:
+    """Independently compute exact translational + rotational kinetic energy and exact unified-frame
+    max sub-sphere speed v + R(w_local x r_local) directly from exported CSV columns.
+
+    Note: DEME exports w_x, w_y, w_z in the clump principal (local) frame, matching DEME's
+    clump_kinetic_energy inspector: KE_rot = 0.5 * sum(I_i * w_local_i^2).
+    """
     masses = meta["masses"].astype(np.float64) if "masses" in meta else (2600.0 * meta["volumes"].astype(np.float64))
     absv = df_state["absv"].values.astype(np.float64)
     ke_trans = float(0.5 * np.sum(masses * absv * absv))
 
     ke_rot = np.nan
-    if all(c in df_state.columns for c in ("w_x", "w_y", "w_z")) and "moi" in meta:
-        w = df_state[["w_x", "w_y", "w_z"]].values.astype(np.float64)
-        R = get_rotmats(df_state)
+    has_vel = all(c in df_state.columns for c in ("v_x", "v_y", "v_z"))
+    has_ang = all(c in df_state.columns for c in ("w_x", "w_y", "w_z"))
+    if has_ang and "moi" in meta:
+        w_loc = df_state[["w_x", "w_y", "w_z"]].values.astype(np.float64)
         moi = meta["moi"].astype(np.float64)  # principal inertia in body frame (N, 3)
-        # DEME exports angular velocity in local (principal) or global frame?
-        # Check magnitude via both body-frame direct and rotated-to-body; note DEME w_x,w_y,w_z is global omg
-        w_body = np.einsum("nij,nj->ni", np.transpose(R, (0, 2, 1)), w)
-        ke_rot = float(0.5 * np.sum(moi * w_body * w_body))
+        # DEME exports angular velocity in local principal frame -> no R^T rotation!
+        ke_rot = float(0.5 * np.sum(moi * w_loc * w_loc))
 
     ke_total = ke_trans + (ke_rot if np.isfinite(ke_rot) else 0.0)
+
+    # Exact unified-frame rigid-body sub-sphere velocity: v_sub = v_cm + R @ (w_local x r_local)
+    max_sub_v_mmps = float(np.max(absv) * 1000.0)
+    n_sub_ge_15 = int(np.sum(absv >= 0.015))
+    vmax_clump_id = int(np.argmax(absv))
+    vmax_sub_id = 0
+
+    if group != "sphere" and tpl_data is not None and has_vel and has_ang:
+        v_cm = df_state[["v_x", "v_y", "v_z"]].values.astype(np.float64)
+        w_loc = df_state[["w_x", "w_y", "w_z"]].values.astype(np.float64)
+        R = get_rotmats(df_state)
+        d_eqs = meta["d_eqs"].astype(np.float64)
+        tpl_ids = meta["template_ids"].astype(np.int64)
+        centers_all = tpl_data["centers"]
+        offsets = tpl_data["offsets"]
+
+        max_v = -1.0
+        n_over = 0
+        best_c, best_s = -1, -1
+        for i in range(len(df_state)):
+            t_id = int(tpl_ids[i])
+            s0, s1 = int(offsets[t_id]), int(offsets[t_id + 1])
+            r_loc = centers_all[s0:s1] * d_eqs[i]  # (ns, 3)
+            # Local rotational velocity: w_loc x r_loc, then rotate to global via R[i]
+            v_rot_loc = np.cross(w_loc[i], r_loc)  # (ns, 3)
+            v_sub = v_cm[i] + v_rot_loc @ R[i].T   # (ns, 3)
+            spd = np.linalg.norm(v_sub, axis=1)
+            n_over += int(np.sum(spd >= 0.015))
+            loc_max_idx = int(np.argmax(spd))
+            if spd[loc_max_idx] > max_v:
+                max_v = float(spd[loc_max_idx])
+                best_c = i
+                best_s = loc_max_idx
+        max_sub_v_mmps = max_v * 1000.0
+        n_sub_ge_15 = n_over
+        vmax_clump_id = best_c
+        vmax_sub_id = best_s
+
     return {
         "max_centroid_v_mmps": float(np.max(absv) * 1000.0),
-        "n_ge_15mmps": int(np.sum(absv >= 0.015)),
+        "p99_centroid_v_mmps": float(np.percentile(absv, 99) * 1000.0),
+        "median_centroid_v_mmps": float(np.median(absv) * 1000.0),
+        "n_centroids_ge_15mmps": int(np.sum(absv >= 0.015)),
+        "max_subsphere_v_true_mmps": max_sub_v_mmps,
+        "n_subspheres_ge_15mmps": n_sub_ge_15,
+        "vmax_clump_id": vmax_clump_id,
+        "vmax_subsphere_id": vmax_sub_id,
         "ke_trans_J": ke_trans,
         "ke_rot_J": ke_rot,
         "ke_total_csv_J": ke_total,
@@ -441,9 +489,29 @@ def analyze_result_dir(
     pos_col = df_col[["X", "Y", "Z"]].values
     disp = np.linalg.norm(pos_col - pos_dep, axis=1) * 1000.0  # mm
 
-    # Independent CSV KE & velocity audit
-    ke_dep = compute_csv_kinetic_energy(df_dep, meta)
-    ke_col = compute_csv_kinetic_energy(df_col, meta)
+    # Independent CSV KE & exact unified-frame sub-sphere velocity audit
+    ke_dep = compute_csv_kinetic_energy_and_speed(df_dep, meta, group, tpl_data)
+    ke_col = compute_csv_kinetic_energy_and_speed(df_col, meta, group, tpl_data)
+
+    # Independently verify all 3 consecutive quiet checkpoint snapshots if saved
+    conv_checks_audit = {}
+    for phase_tag in ("dep", "col"):
+        phase_list = []
+        for k in (1, 2, 3):
+            fp = os.path.join(result_dir, f"{phase_tag}_conv_check_{k}.csv")
+            if os.path.exists(fp):
+                df_k = pd.read_csv(fp)
+                chk = compute_csv_kinetic_energy_and_speed(df_k, meta, group, tpl_data)
+                phase_list.append({
+                    "check_idx": k,
+                    "max_subsphere_v_true_mmps": chk["max_subsphere_v_true_mmps"],
+                    "n_subspheres_ge_15mmps": chk["n_subspheres_ge_15mmps"],
+                    "vmax_clump_id": chk["vmax_clump_id"],
+                    "vmax_subsphere_id": chk["vmax_subsphere_id"],
+                    "ke_total_csv_J": chk["ke_total_csv_J"],
+                    "passes_v_and_ke": bool(chk["max_subsphere_v_true_mmps"] < 15.0 and chk["ke_total_csv_J"] < 5e-7),
+                })
+        conv_checks_audit[phase_tag] = phase_list
 
     # Dual-definition Core Porosity in [0.15 H0, 0.80 H0]
     h0 = summary["H0_p98_mm"] / 1000.0
@@ -487,6 +555,7 @@ def analyze_result_dir(
         "collapse_final_ke_J": summary.get("collapse_final_ke_J", np.nan),
         "csv_dep_ke": ke_dep,
         "csv_col_ke": ke_col,
+        "conv_checks_audit": conv_checks_audit,
         "H0_mm": summary["H0_p98_mm"],
         "porosity_n0_core_nominal": n0_core_nominal,
         "porosity_n0_core_union_whole": n0_core_union_whole,
