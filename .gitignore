@@ -11,6 +11,7 @@ __pycache__/
 DEM-validation/aggregate_simulation_paper/
 DEM-validation/wenxian-DEM/
 DEM-validation/Computers_and_Geotechnics_DEM验证方案.md
+DEM-validation/DEM颗粒柱坍塌算例复核报告_*.md
 
 # C extensions
 *.so

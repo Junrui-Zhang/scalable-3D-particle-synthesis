@@ -63,3 +63,18 @@
    - 坍塌末帧颗粒间最大法向重叠量仅为接触两粒中较小等效直径的 `0.003%–0.011%`；该值为末帧统计上限，若要严格证明降阶刚度（$k_n = 2\times 10^5\text{ N/m}$）与速度比例阻尼不影响定量结果，仍需进一步开展刚度/阻尼参数对照。
    - 本单次配对试验支持“在所测条件下，虚拟颗粒与真实扫描颗粒的宏观及细观坍塌响应高度接近，且均显著区别于理想球形对照组”；若需做正式统计等价检验，应在预先指定工程容许差后基于多组完成严格收敛复验的独立配对种子进行检验。
    - 源扫描数据集中 `data/generation/22.obj` 与 `23.obj` 具有相同几何网格（`15,132,328` 字节），本次保留原样以与前文形态统计数据集严格一致。
+
+---
+
+## 4. 求解器信息与图表清单
+
+- **求解引擎**：开源 GPU 加速三维离散元求解器 **Chrono::DEM-Engine (`v3.2.0`)**（Zhang et al., 2024, *Computer Physics Communications*, 300: 109196），配合自定义 CUDA 线性弹性–库仑摩擦接触核 [`scripts/linear_contact_model.cu`](scripts/linear_contact_model.cu)。
+- **发表级对比图表（`results/comparison/`，300 DPI `.pdf` + `.png`）**：
+  - `deposition-3d-columns.{pdf,png}`：三组初始重力沉积颗粒柱与装置边界示意图；
+  - `dem-collapse-schematic.{pdf,png}`：独立三维等轴测坍塌试验装置示意图；
+  - `collapse-3d-slopes.{pdf,png}`：三组坍塌静止后三维边坡位移云图（标注 $\theta_r$ 与 $L_{98}$）；
+  - `mobilization-Im.{pdf,png}`：精确弹性摩擦动员指数 $I_m$ 概率分布；
+  - `collapse-kinetic-energy.{pdf,png}`：坍塌阶段系统总动能 $E_k(t_{\mathrm{col}})$ 演化曲线（单图版）；
+  - `3d-contact-fabric.{pdf,png}`：三维测地线 Voronoi 归一化接触法向密度分布图；
+  - `combined-im-and-fabric.{pdf,png}`：$I_m$ 分布与三维接触织构综合细观力学图；
+  - `convergence-history.{pdf,png}`：沉积与坍塌两阶段全子球最大速度 $v_{\max}(t)$ 与总动能 $E_k(t)$ 严格收敛曲线。

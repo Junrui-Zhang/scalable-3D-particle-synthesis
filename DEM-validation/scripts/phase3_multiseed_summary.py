@@ -10,8 +10,8 @@ Writes cleanly separated Plan B outputs ONLY under:
       * per_seed_metrics.csv
       * table4_multiseed_summary.csv
       * table4_multiseed_summary.md
-      * fig_multiseed_macro_micro.{pdf,png}
-      * fig_multiseed_Im_band.{pdf,png}
+      * multiseed-macro-micro.{pdf,png}
+      * multiseed-Im-band.{pdf,png}
 """
 import json
 import os
@@ -29,12 +29,11 @@ from analyze_phase1_real import analyze_result_dir, compute_contact_metrics
 from plot_style import (
     GROUP_ORDER,
     GROUP_STYLE,
-    WIDTH_SINGLE_MM,
-    WIDTH_FULL_MM,
+    FIGSIZE_SINGLE,
+    FIGSIZE_MULTISEED_BAR,
     FONT_LABEL_PT,
     FONT_TICK_PT,
     FONT_LEGEND_PT,
-    mm_to_in,
     apply_pub_style,
     serif_label_kwargs,
 )
@@ -181,7 +180,7 @@ def main():
     x_pos = [0, 1, 2]
     x_lbl = [GROUP_STYLE[g]["short_2line"] for g in groups]
 
-    fig, axes = plt.subplots(2, 3, figsize=mm_to_in(WIDTH_FULL_MM, 102.0), dpi=300, facecolor="white")
+    fig, axes = plt.subplots(2, 3, figsize=FIGSIZE_MULTISEED_BAR, dpi=300, facecolor="white")
     for ax, (col, sub_lbl, ylabel) in zip(axes.flat, panels):
         means, sds = [], []
         for i, g in enumerate(groups):
@@ -190,49 +189,49 @@ def main():
             sds.append(np.std(vals, ddof=1))
             ax.scatter(
                 [i - 0.12, i, i + 0.12], vals,
-                color=GROUP_STYLE[g]["color"], s=16, zorder=5, edgecolor="white", linewidth=0.5,
+                color=GROUP_STYLE[g]["color"], s=14, zorder=5, edgecolor="white", linewidth=0.5,
             )
         ax.bar(
-            x_pos, means, yerr=sds, capsize=3, width=0.50,
+            x_pos, means, yerr=sds, capsize=2.8, width=0.50,
             color=[GROUP_STYLE[g]["color"] for g in groups], alpha=0.25,
-            edgecolor=[GROUP_STYLE[g]["color"] for g in groups], lw=1.0,
-            error_kw=dict(elinewidth=0.9, capthick=0.9),
+            edgecolor=[GROUP_STYLE[g]["color"] for g in groups], lw=0.95,
+            error_kw=dict(elinewidth=0.85, capthick=0.85),
         )
         ax.set_xticks(x_pos)
         ax.set_xticklabels(x_lbl, fontsize=FONT_TICK_PT - 0.5)
-        ax.set_ylabel(ylabel, fontsize=FONT_LABEL_PT - 0.5)
-        ax.grid(True, axis="y", ls="--", alpha=0.4, lw=0.45)
-        ax.tick_params(direction="in", labelsize=FONT_TICK_PT - 0.5)
-        ax.text(0.5, -0.34, sub_lbl, transform=ax.transAxes, ha="center", va="top", **serif_label_kwargs())
-    fig.subplots_adjust(left=0.075, right=0.985, top=0.97, bottom=0.145, wspace=0.33, hspace=0.52)
+        ax.set_ylabel(ylabel, fontsize=FONT_LABEL_PT)
+        ax.grid(True, axis="y", ls="--", alpha=0.4, lw=0.4)
+        ax.tick_params(direction="in", labelsize=FONT_TICK_PT - 0.2)
+        ax.text(0.5, -0.36, sub_lbl, transform=ax.transAxes, ha="center", va="top", **serif_label_kwargs())
+    fig.subplots_adjust(left=0.08, right=0.985, top=0.97, bottom=0.155, wspace=0.35, hspace=0.55)
     for ext in ("pdf", "png"):
-        fig.savefig(os.path.join(out_dir, f"fig_multiseed_macro_micro.{ext}"), dpi=300)
+        fig.savefig(os.path.join(out_dir, f"multiseed-macro-micro.{ext}"), dpi=300)
     plt.close(fig)
 
-    # Figure 2: 3-Seed Elastic I_m Mean +/- SD Band (Elsevier single-column 90 mm, 1:1)
-    fig, ax = plt.subplots(figsize=mm_to_in(WIDTH_SINGLE_MM, 68.0), dpi=300, facecolor="white")
+    # Figure 2: 3-Seed Elastic I_m Mean +/- SD Band (3.0 x 2.2 in, matching manuscript Figs. 5-8)
+    fig, ax = plt.subplots(figsize=FIGSIZE_SINGLE, dpi=300, facecolor="white")
     for g in groups:
         arr = np.vstack(im_hists[g])
         mu_p = arr.mean(axis=0)
         sd_p = arr.std(axis=0, ddof=1)
         st = GROUP_STYLE[g]
         ax.plot(
-            centers, mu_p, color=st["color"], marker=st["marker"], ls=st["ls"], lw=1.25, ms=3.8,
-            markerfacecolor="white", markeredgewidth=1.0,
+            centers, mu_p, color=st["color"], marker=st["marker"], ls=st["ls"], lw=1.15, ms=3.4,
+            markerfacecolor="white", markeredgewidth=0.9,
             label=st["name"],
         )
         ax.fill_between(centers, np.maximum(mu_p - sd_p, 0.0), mu_p + sd_p, color=st["color"], alpha=0.14)
     ax.axvspan(0.8, 1.0, color="#E64B35", alpha=0.07)
     ax.set_xlim(0.0, 1.02)
     ax.set_ylim(0.0, None)
-    ax.set_xlabel(r"$I_m$", fontsize=FONT_LABEL_PT)
-    ax.set_ylabel("Probability (%)", fontsize=FONT_LABEL_PT)
-    ax.grid(True, ls="--", alpha=0.45, lw=0.5)
+    ax.set_xlabel(r"$I_m$", fontsize=FONT_LABEL_PT, labelpad=2.5)
+    ax.set_ylabel("Probability (%)", fontsize=FONT_LABEL_PT, labelpad=3)
+    ax.grid(True, ls="--", alpha=0.45, lw=0.45)
     ax.tick_params(direction="in", labelsize=FONT_TICK_PT)
-    ax.legend(loc="upper left", fontsize=FONT_LEGEND_PT, frameon=True, handlelength=2.2)
-    fig.subplots_adjust(left=0.155, right=0.965, top=0.965, bottom=0.155)
+    ax.legend(loc="upper left", fontsize=FONT_LEGEND_PT, frameon=True, handlelength=2.0, borderpad=0.35, labelspacing=0.25)
+    fig.subplots_adjust(left=0.165, right=0.965, top=0.96, bottom=0.175)
     for ext in ("pdf", "png"):
-        fig.savefig(os.path.join(out_dir, f"fig_multiseed_Im_band.{ext}"), dpi=300)
+        fig.savefig(os.path.join(out_dir, f"multiseed-Im-band.{ext}"), dpi=300)
     plt.close(fig)
     print(f"\nALL PLAN B MULTI-SEED OUTPUTS COMPLETED in {out_dir}!")
 

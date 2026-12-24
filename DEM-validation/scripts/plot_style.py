@@ -1,28 +1,32 @@
 """Unified publication figure style for Computers and Geotechnics (Elsevier / cas-sc).
 
 Design contract (1:1 true scale in Overleaf LaTeX, NO width scaling required):
-  - Manuscript class: cas-sc.cls (paperwidth=192 mm, hmargin=13.7 mm -> textwidth=164.6 mm)
+  - Manuscript class: cas-sc.cls (paperwidth=192 mm, hmargin=13.7 mm -> textwidth=164.6 mm = 6.48 in)
   - Body text: 10 pt (STIXGeneral); Captions & LaTeX subfloats (a)(b)(c): 9 pt
-  - Elsevier / Computers and Geotechnics artwork spec:
-      * Single column :  90 mm (3.543 in)
-      * 1.5 column    : 140 mm (5.512 in)
-      * Full width    : 164 mm (6.457 in) [exact 1:1 fit inside cas-sc textwidth 164.6 mm]
+  - Matched to existing manuscript Figs. 5-8 (3.0 x 2.2 in single plots, 7 pt sans-serif):
+      * Single 2D plot            : 3.00 x 2.20 in ( 76.2 x 55.9 mm) -> two fit side-by-side in 6.48 in
+      * Deposition 3D columns     : 3.20 x 2.20 in ( 81.3 x 55.9 mm)
+      * Collapse 3D slopes        : 6.40 x 1.45 in (162.6 x 36.8 mm)
+      * Contact fabric 3D roses   : 5.40 x 1.80 in (137.2 x 45.7 mm)
+      * Combined Fig. 14          : 6.40 x 1.90 in (162.6 x 48.3 mm)
+      * Convergence history (2x2) : 6.00 x 3.80 in (152.4 x 96.5 mm)
+      * Multi-seed bars (2x3)     : 6.20 x 3.60 in (157.5 x 91.4 mm)
   - All figures are saved at their EXACT canvas figsize (without bbox_inches="tight"
     rescaling), so 1 pt in matplotlib equals exactly 1 pt in Overleaf LaTeX when inserted
     via plain \\includegraphics{figs/<name>.pdf}.
   - Fonts:
       * Figure interior (axes, ticks, legends, annotations, colorbars): Sans-serif
-        (Arial / Helvetica / Liberation Sans) at 7.5-8.5 pt
+        (Arial / Helvetica / Liberation Sans) at 7.0-7.5 pt
       * Subfigure labels (a), (b), (c): Serif (Times New Roman / Liberation Serif),
         regular weight, 9.0 pt (matching cas-sc subfloat labels)
   - Canonical group display names (synchronized across all figures):
       * sphere  -> "Spherical particle"
       * real    -> "Realistic particle"
-      * virtual -> "Simulated particle"
+      * virtual -> "Generated particle"
 """
 import matplotlib
 from matplotlib import cm, font_manager as fm
-from matplotlib.colors import ListedColormap
+from matplotlib.colors import LinearSegmentedColormap, ListedColormap
 import numpy as np
 
 MM_TO_IN = 1.0 / 25.4
@@ -32,40 +36,52 @@ COLLAPSE_DISP_CMAP = ListedColormap(
     cm.turbo(np.linspace(0.16, 0.93, 256)), name="turbo_light_base"
 )
 
-# Physical canvas widths (mm) for 1:1 insertion in Overleaf cas-sc template
-WIDTH_SINGLE_MM = 90.0   # Elsevier single-column width (3.543 in)
-WIDTH_1P5_MM = 140.0     # Elsevier 1.5-column width (5.512 in)
-WIDTH_FULL_MM = 164.0    # Full cas-sc textwidth (164.6 mm -> 6.457 in)
+# NPG Coolwarm colormap for 3D contact fabric (harmonizes with Fig. 4, 10, 11 & NPG curves)
+FABRIC_CMAP = LinearSegmentedColormap.from_list(
+    "npg_coolwarm", ["#3C5488", "#6C8EBF", "#E9EEF5", "#F39B7F", "#E64B35"], N=256
+)
 
-# 1:1 true-scale font sizes (pt) matching cas-sc (10 pt body, 9 pt caption/subfloat)
+# Compact manuscript-matched canvas sizes (inches) for 1:1 Overleaf insertion
+FIGSIZE_SINGLE = (3.0, 2.2)        # 76.2 x 55.9 mm (matches manuscript Figs. 5-8)
+FIGSIZE_SCHEMATIC = (3.0, 2.2)     # 76.2 x 55.9 mm (standalone DEM setup schematic)
+FIGSIZE_DEPOSITION = (6.0, 2.2)    # 152.4 x 55.9 mm (3 columns (a)-(c) + setup schematic (d))
+FIGSIZE_COLLAPSE = (6.4, 1.45)     # 162.6 x 36.8 mm (full cas-sc textwidth)
+FIGSIZE_FABRIC = (5.4, 1.8)        # 137.2 x 45.7 mm
+FIGSIZE_COMBINED = (6.4, 1.9)      # 162.6 x 48.3 mm (full cas-sc textwidth)
+FIGSIZE_CONVERGENCE = (6.0, 3.8)   # 152.4 x 96.5 mm
+FIGSIZE_MULTISEED_BAR = (6.2, 3.6) # 157.5 x 91.4 mm
+
+# 1:1 true-scale font sizes (pt) matching manuscript Figs. 5-8 (7 pt) & cas-sc subfloat (9 pt)
 FONT_SUBFIG_PT = 9.0     # (a), (b), (c) in Times New Roman / Liberation Serif
-FONT_LABEL_PT = 8.5      # Axis labels, colorbar labels, panel annotations (theta_r, L98, a_c)
-FONT_TICK_PT = 7.5       # Axis tick labels and colorbar ticks
-FONT_LEGEND_PT = 7.5     # Legend labels
+FONT_LABEL_PT = 7.5      # Axis labels, colorbar labels, panel annotations (theta_r, L98)
+FONT_TICK_PT = 7.0       # Axis tick labels and colorbar ticks
+FONT_LEGEND_PT = 7.0     # Legend labels
 
-# Canonical particle-group naming and visual encoding
+# Canonical particle-group naming and ggsci (NPG) visual encoding
+# Matches manuscript Fig. 11: Realistic = #3C5488 (solid), Generated = #E64B35 (dashed),
+# plus Spherical = #00A087 (ggsci NPG teal-green, dash-dot).
 GROUP_ORDER = ("sphere", "real", "virtual")
 GROUP_STYLE = {
     "sphere": {
         "name": "Spherical particle",
         "short_2line": "Spherical\nparticle",
-        "color": "#E64B35",
+        "color": "#00A087",
         "marker": "^",
-        "ls": "--",
+        "ls": "-.",
     },
     "real": {
         "name": "Realistic particle",
         "short_2line": "Realistic\nparticle",
-        "color": "#222222",
+        "color": "#3C5488",
         "marker": "s",
         "ls": "-",
     },
     "virtual": {
-        "name": "Simulated particle",
-        "short_2line": "Simulated\nparticle",
-        "color": "#3C5488",
+        "name": "Generated particle",
+        "short_2line": "Generated\nparticle",
+        "color": "#E64B35",
         "marker": "o",
-        "ls": "-.",
+        "ls": "--",
     },
 }
 
@@ -118,22 +134,22 @@ def apply_pub_style():
         "mathtext.cal": SANS_FONT,
         "mathtext.default": "it",
         # Axes & ticks styling (matching manuscript Figs. 5-12)
-        "axes.linewidth": 0.7,
+        "axes.linewidth": 0.65,
         "axes.labelsize": FONT_LABEL_PT,
         "axes.titlesize": FONT_LABEL_PT,
         "xtick.labelsize": FONT_TICK_PT,
         "ytick.labelsize": FONT_TICK_PT,
         "xtick.direction": "in",
         "ytick.direction": "in",
-        "xtick.major.width": 0.65,
-        "ytick.major.width": 0.65,
-        "xtick.major.size": 3.0,
-        "ytick.major.size": 3.0,
+        "xtick.major.width": 0.6,
+        "ytick.major.width": 0.6,
+        "xtick.major.size": 2.6,
+        "ytick.major.size": 2.6,
         "legend.fontsize": FONT_LEGEND_PT,
         "legend.framealpha": 0.92,
         "legend.edgecolor": "#CCCCCC",
         "legend.fancybox": False,
-        "grid.linewidth": 0.5,
+        "grid.linewidth": 0.45,
         "grid.alpha": 0.4,
     })
 
