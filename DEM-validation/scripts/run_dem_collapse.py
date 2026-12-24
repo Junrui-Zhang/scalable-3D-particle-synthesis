@@ -1,36 +1,38 @@
-"""GPU DEM Granular Column Deposition & Instantaneous Wall-Removal Collapse (DEME).
+"""GPU-Accelerated 3D Granular Column Collapse DEM Solver (Chrono::DEM-Engine).
 
-Implements Wei et al. (2018) 3D granular column collapse for Computers and Geotechnics:
-- 3 groups: 'sphere', 'real' (100 real clumps x 10), 'virtual' (1000 unique virtual clumps)
-- Exact linear Hookean spring-dashpot + Coulomb friction (mu=0.5, zero rolling resistance,
-  damping ratio=0.7) via custom CUDA force kernel (linear_contact_model.cu)
-- Container: 15 mm x 15 mm base, tall initial drop column -> gravity settling to static
-  equilibrium (records initial porosity n0) -> instantaneous right-wall removal -> collapse
-  to static equilibrium (records final positions, displacements, repose angle, contact forces
-  f_n, f_t, mobilization index I_m, and 3D contact normals).
-
-All inputs/outputs stay strictly inside DEM-validation/.
+Implements the exact Wei et al. (2018) / Computers & Geotechnics benchmark:
+  - 1,000 particles (Sphere / Real 100x10 / Virtual 1000) with uniform D_eq in [1.2, 3.6] mm
+  - Container box: 15 mm (X) x 15 mm (Y), open top (+Z), removable right gate at X = 15 mm
+  - Floor (Z=0) friction mu=0.5; side walls (X=0, Y=0, Y=15mm) frictionless (mu=0.0)
+  - Zero-penetration paired initial placement (shared across Sphere/Real/Virtual per seed)
+    with explicit per-sub-sphere boundary clearance verification & saved initial state
+  - Phase A: Gravity deposition to strict multi-checkpoint static equilibrium
+  - Phase B: Instantaneous right-wall removal and collapse to strict multi-checkpoint equilibrium
+  - Exports full clump state (XYZ, QUAT, ABSV, VEL, ANG_VEL), exact per-contact wildcards
+    (fn_e_out, fn_d_out, ft_mag_out, is_sliding_out, overlap_out), and full time-series logs.
 """
 import argparse
+import csv
 import json
 import os
 import time
+import numpy as np
+import pandas as pd
+
+# Ensure NVRTC finds system CUDA headers (/usr/include/cuda_runtime.h)
+if "CUDA_HOME" not in os.environ and os.path.exists("/usr/include/cuda_runtime.h"):
+    os.environ["CUDA_HOME"] = "/usr"
 
 import DEME
-import numpy as np
 
 
-def quat_to_rotmat(q):
-    """Convert unit quaternion [qx, qy, qz, qw] or [qw, qx, qy, qz] -> 3x3 rotation matrix.
-    Note: DEME uses [qx, qy, qz, qw] (w last) in float4(x, y, z, w) or w first?
-    To guarantee zero initial overlap regardless of quaternion convention, we use a
-    tight bounding-sphere packing with box-height relaxation and slightly higher candidate count.
-    """
-    x, y, z, w = q
+def quat_xyzw_to_rotmat(q_xyzw: np.ndarray) -> np.ndarray:
+    """Convert quaternion [qx, qy, qz, qw] (DEME SetOwnerOriQ order) to 3x3 rotation matrix."""
+    qx, qy, qz, qw = q_xyzw
     return np.array([
-        [1 - 2*(y*y + z*z), 2*(x*y - z*w),     2*(x*z + y*w)],
-        [2*(x*y + z*w),     1 - 2*(x*x + z*z), 2*(y*z - x*w)],
-        [2*(x*z - y*w),     2*(y*z + x*w),     1 - 2*(x*x + y*y)],
+        [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw),     2 * (qx * qz + qy * qw)],
+        [2 * (qx * qy + qz * qw),     1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw)],
+        [2 * (qx * qz - qy * qw),     2 * (qy * qz + qx * qw),     1 - 2 * (qx * qx + qy * qy)],
     ], dtype=np.float64)
 
 
@@ -38,11 +40,13 @@ def generate_non_overlapping_initial_positions(
     r_bounds: np.ndarray,
     box_x: float = 0.015,
     box_y: float = 0.015,
-    margin: float = 0.00008,
+    margin: float = 0.00015,
+    floor_pad: float = 0.00025,
+    wall_pad: float = 0.00025,
     seed: int = 42,
 ):
-    """Fast skyline bounding-sphere drop (64 candidates/particle) inside [0, box_x] x [0, box_y].
-    Guaranteed strictly zero overlap for ANY particle orientation (rotation-invariant!).
+    """Place N particles sequentially above Z=0 inside [0, box_x] x [0, box_y] with strictly zero overlap
+    and strictly positive clearance to the floor (Z=0) and all four vertical walls for ANY orientation.
     """
     rng = np.random.default_rng(seed)
     n = len(r_bounds)
@@ -54,11 +58,12 @@ def generate_non_overlapping_initial_positions(
 
     for idx in order:
         r = float(r_bounds[idx]) + margin
-        r_xy = min(r, 0.5 * min(box_x, box_y) - 0.0002)
+        z_floor_min = r + floor_pad
+        r_xy = min(r + wall_pad, 0.5 * min(box_x, box_y) - 0.0002)
         xs = rng.uniform(r_xy, box_x - r_xy, size=64)
         ys = rng.uniform(r_xy, box_y - r_xy, size=64)
         if n_placed == 0:
-            best_x, best_y, best_z = float(xs[0]), float(ys[0]), r + 0.0002
+            best_x, best_y, best_z = float(xs[0]), float(ys[0]), z_floor_min
         else:
             p_prev = placed_pos[:n_placed]
             r_prev = placed_rad[:n_placed]
@@ -72,9 +77,10 @@ def generate_non_overlapping_initial_positions(
                 dxy2 = dx * dx + dy * dy
                 hit = dxy2 < r_sum2
                 if np.any(hit):
-                    z_req = float(np.max(p_prev[hit, 2] + np.sqrt(r_sum2[hit] - dxy2[hit]))) + 1e-5
+                    z_neighbor = float(np.max(p_prev[hit, 2] + np.sqrt(r_sum2[hit] - dxy2[hit]))) + 1e-5
+                    z_req = max(z_floor_min, z_neighbor)
                 else:
-                    z_req = r + 0.0002
+                    z_req = z_floor_min
                 if z_req < best_z:
                     best_z = z_req
                     best_x, best_y = float(cx), float(cy)
@@ -89,9 +95,7 @@ def generate_non_overlapping_initial_positions(
 
 
 def random_unit_quaternions(n: int, seed: int = 123):
-    """Uniformly distributed random unit quaternions [qx, qy, qz, qw] (Shoemake 1992).
-    Note: DEME uses [qx, qy, qz, qw] or [qw, qx, qy, qz]? Let's normalize; uniform on S^3 is invariant!
-    """
+    """Uniformly distributed random unit quaternions [qx, qy, qz, qw] (Shoemake 1992)."""
     rng = np.random.default_rng(seed)
     u1 = rng.uniform(0.0, 1.0, size=n)
     u2 = rng.uniform(0.0, 2.0 * np.pi, size=n)
@@ -104,6 +108,7 @@ def random_unit_quaternions(n: int, seed: int = 123):
         s2 * np.sin(u3),
         s2 * np.cos(u3),
     ])
+    q /= np.linalg.norm(q, axis=1, keepdims=True)
     return q
 
 
@@ -118,7 +123,7 @@ def build_particle_specs(
 ):
     """Build exact per-particle physical properties (scaled D_eq in [1.2, 3.6] mm)."""
     rng = np.random.default_rng(seed)
-    # Identical PSD across all 3 groups for fair comparison!
+    # Identical PSD across all 3 groups for a given seed!
     d_eqs = rng.uniform(d_min, d_max, size=n_particles)
     volumes = (np.pi / 6.0) * (d_eqs ** 3)
     masses = density * volumes
@@ -126,6 +131,7 @@ def build_particle_specs(
     if group == "sphere":
         specs = []
         r_bounds = 0.5 * d_eqs
+        vol_covs = np.ones(n_particles, dtype=np.float64)
         for i in range(n_particles):
             r = float(0.5 * d_eqs[i])
             m = float(masses[i])
@@ -139,8 +145,9 @@ def build_particle_specs(
                 "n_spheres": 1,
                 "d_eq": float(d_eqs[i]),
                 "volume": float(volumes[i]),
+                "vol_coverage": 1.0,
             })
-        return specs, r_bounds, d_eqs, volumes
+        return specs, r_bounds, d_eqs, volumes, vol_covs
 
     data = np.load(clump_npz)
     centers_all = data["centers"]
@@ -148,29 +155,32 @@ def build_particle_specs(
     offsets = data["offsets"]
     moi_unit = data["moi_unit"]
     r_bound_unit = data["r_bound"]
+    vol_cov_unit = data["vol_coverage"]
     n_templates = len(offsets) - 1
 
     if group == "real":
-        # 100 real particles reused 10 times each (exact Wei et al. 2018 / plan spec)
         tpl_indices = np.tile(np.arange(n_templates), int(np.ceil(n_particles / n_templates)))[:n_particles]
         rng.shuffle(tpl_indices)
     else:
-        # 1000 unique virtual particles
         assert n_templates >= n_particles, f"Expected >= {n_particles} templates, got {n_templates}"
         tpl_indices = np.arange(n_particles)
+        # Shuffle template order with seed so different seeds pair different templates with different sizes/positions
+        if seed != 42:
+            rng.shuffle(tpl_indices)
 
     specs = []
     r_bounds = np.empty(n_particles, dtype=np.float64)
+    vol_covs = np.empty(n_particles, dtype=np.float64)
     for i in range(n_particles):
         t_id = int(tpl_indices[i])
         s0, s1 = int(offsets[t_id]), int(offsets[t_id + 1])
         d_i = float(d_eqs[i])
         m_i = float(masses[i])
-        # Scaling law: lengths * d_i, mass = m_i, MOI = m_i * d_i^2 * moi_unit (since moi_unit has mass=1, D_eq=1)
         c_i = centers_all[s0:s1] * d_i
         r_i = radii_all[s0:s1] * d_i
         moi_i = moi_unit[t_id] * m_i * (d_i * d_i)
         r_bounds[i] = float(r_bound_unit[t_id]) * d_i
+        vol_covs[i] = float(vol_cov_unit[t_id])
         specs.append({
             "template_id": t_id,
             "mass": m_i,
@@ -180,36 +190,109 @@ def build_particle_specs(
             "n_spheres": int(s1 - s0),
             "d_eq": d_i,
             "volume": float(volumes[i]),
+            "vol_coverage": float(vol_cov_unit[t_id]),
         })
-    return specs, r_bounds, d_eqs, volumes
+    return specs, r_bounds, d_eqs, volumes, vol_covs
 
 
-def extract_clump_state(sim, n_particles):
-    """Read positions (N,3), velocities (N,3), and orientations (N,4) of all clumps via DEME tracker."""
-    # Note: we use a batch tracker created before Initialize()
-    raise NotImplementedError
+def compute_shared_placement_r_bounds(
+    n_particles: int,
+    seed: int,
+    real_npz: str,
+    virtual_npz: str,
+) -> np.ndarray:
+    """Compute elementwise max bounding radius across Sphere, Real, and Virtual for identical paired initial positions."""
+    _, rb_s, _, _, _ = build_particle_specs("sphere", "", n_particles=n_particles, seed=seed)
+    _, rb_r, _, _, _ = build_particle_specs("real", real_npz, n_particles=n_particles, seed=seed)
+    _, rb_v, _, _, _ = build_particle_specs("virtual", virtual_npz, n_particles=n_particles, seed=seed)
+    return np.maximum(np.maximum(rb_s, rb_r), rb_v)
+
+
+def verify_zero_initial_penetration(specs, init_pos, init_quat_xyzw, box_x=0.015, box_y=0.015):
+    """Strictly verify EVERY rotated sub-sphere has positive clearance to floor & all 4 walls
+    and zero pairwise bounding-sphere overlap. Raises AssertionError on any violation.
+    """
+    min_floor = np.inf
+    min_x0 = np.inf
+    min_x1 = np.inf
+    min_y0 = np.inf
+    min_y1 = np.inf
+
+    for i, s in enumerate(specs):
+        R = quat_xyzw_to_rotmat(init_quat_xyzw[i])
+        c_loc = np.asarray(s["centers"], dtype=np.float64)
+        rad = np.asarray(s["radii"], dtype=np.float64)
+        c_w = c_loc @ R.T + init_pos[i]
+        min_floor = min(min_floor, float(np.min(c_w[:, 2] - rad)))
+        min_x0 = min(min_x0, float(np.min(c_w[:, 0] - rad)))
+        min_x1 = min(min_x1, float(np.min(box_x - (c_w[:, 0] + rad))))
+        min_y0 = min(min_y0, float(np.min(c_w[:, 1] - rad)))
+        min_y1 = min(min_y1, float(np.min(box_y - (c_w[:, 1] + rad))))
+
+    min_wall = min(min_floor, min_x0, min_x1, min_y0, min_y1)
+
+    # Check pairwise bounding-sphere clearance
+    n = len(specs)
+    rb = np.array([
+        float(np.max(np.linalg.norm(np.asarray(s["centers"], dtype=np.float64), axis=1) + np.asarray(s["radii"], dtype=np.float64)))
+        for s in specs
+    ])
+    diff = init_pos[:, None, :] - init_pos[None, :, :]
+    dist = np.linalg.norm(diff, axis=2)
+    r_sum = rb[:, None] + rb[None, :]
+    np.fill_diagonal(dist, np.inf)
+    min_pair = float(np.min(dist - r_sum))
+
+    report = {
+        "min_floor_clearance_mm": min_floor * 1000.0,
+        "min_x0_clearance_mm": min_x0 * 1000.0,
+        "min_x1_clearance_mm": min_x1 * 1000.0,
+        "min_y0_clearance_mm": min_y0 * 1000.0,
+        "min_y1_clearance_mm": min_y1 * 1000.0,
+        "min_wall_clearance_mm": min_wall * 1000.0,
+        "min_pair_bound_clearance_mm": min_pair * 1000.0,
+    }
+    assert min_wall > 0.0, f"Initial wall penetration detected! {report}"
+    assert min_pair > 0.0, f"Initial pairwise bounding-sphere overlap detected! {report}"
+    return report
+
+
+def write_history_csv(path: str, rows: list, fieldnames: list):
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fieldnames)
+        w.writeheader()
+        w.writerows(rows)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--group", choices=["sphere", "real", "virtual"], required=True)
     parser.add_argument("--clump_npz", default="", help="Path to clumps_*.npz (for real/virtual)")
+    parser.add_argument("--real_npz", default="DEM-validation/clumps/real_100/clumps_real.npz",
+                        help="Path to real clump npz (for shared initial placement)")
+    parser.add_argument("--virtual_npz", default="DEM-validation/clumps/virtual_1000/clumps_virtual.npz",
+                        help="Path to virtual clump npz (for shared initial placement)")
+    parser.add_argument("--no_shared_placement", action="store_true",
+                        help="Disable shared max-r_bound initial placement across groups")
     parser.add_argument("--output_dir", required=True, help="Output directory under DEM-validation/results/...")
     parser.add_argument("--n_particles", type=int, default=1000)
     parser.add_argument("--kn", type=float, default=2.0e5, help="Particle normal/tangential stiffness (N/m)")
     parser.add_argument("--kn_wall", type=float, default=2.0e7, help="Wall normal/tangential stiffness (N/m)")
     parser.add_argument("--mu", type=float, default=0.5, help="Inter-particle and floor friction coefficient")
     parser.add_argument("--mu_side", type=float, default=0.0, help="Side-wall (X=0, Y=0, Y=15mm) friction")
-    parser.add_argument("--damp_ratio", type=float, default=0.7, help="Contact viscous damping ratio")
-    parser.add_argument("--bg_damp", type=float, default=30.0, help="Quasi-static velocity damping rate (1/s) during settling & collapse")
-    parser.add_argument("--bg_damp_fall", type=float, default=5.0, help="Light velocity damping rate (1/s) during initial free fall")
-    parser.add_argument("--t_damp_switch", type=float, default=0.45, help="Sim time (s) to switch from fall damping to quasi-static damping")
-    parser.add_argument("--dt", type=float, default=1.0e-6, help="Time step size (s)")
-    parser.add_argument("--t_deposit", type=float, default=0.45, help="Max gravity deposition time (s)")
-    parser.add_argument("--t_collapse", type=float, default=0.45, help="Max collapse time after wall removal (s)")
+    parser.add_argument("--damp_ratio", type=float, default=0.3, help="Contact viscous damping ratio")
+    parser.add_argument("--bg_damp", type=float, default=30.0, help="Quasi-static velocity damping rate (1/s)")
+    parser.add_argument("--bg_damp_fall", type=float, default=5.0, help="Light velocity damping rate (1/s) during free fall")
+    parser.add_argument("--t_damp_switch", type=float, default=0.55, help="Sim time (s) to switch damping")
+    parser.add_argument("--dt", type=float, default=7.5e-7, help="Time step size (s)")
+    parser.add_argument("--t_deposit", type=float, default=1.20, help="Max gravity deposition time (s)")
+    parser.add_argument("--t_collapse", type=float, default=2.20, help="Max collapse time after wall removal (s)")
+    parser.add_argument("--vmax_tol", type=float, default=0.015, help="Convergence max velocity threshold (m/s)")
+    parser.add_argument("--ke_tol", type=float, default=5.0e-7, help="Convergence total kinetic energy threshold (J)")
+    parser.add_argument("--consec_checks", type=int, default=3, help="Consecutive quiet checkpoints (0.025s each) required")
     parser.add_argument("--cd_freq", type=int, default=20, help="Contact detection update frequency")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--benchmark_only", action="store_true", help="Run only 0.01s to benchmark GPU speed")
+    parser.add_argument("--benchmark_only", action="store_true", help="Run only 0.01s to verify GPU + export")
     args = parser.parse_args()
 
     os.makedirs(args.output_dir, exist_ok=True)
@@ -217,10 +300,12 @@ def main():
     force_model_path = os.path.join(script_dir, "linear_contact_model.cu")
 
     t_start = time.perf_counter()
-    print(f"=== DEM Column Collapse: group={args.group}, N={args.n_particles} ===")
-    print(f"Physics: kn={args.kn:.2e} N/m, kn_wall={args.kn_wall:.2e} N/m, mu={args.mu}, mu_side={args.mu_side}, zeta={args.damp_ratio}, dt={args.dt:.2e}s")
+    quat_seed = args.seed + 100
+    print(f"=== DEM Column Collapse (v2 Audited): group={args.group}, seed={args.seed}, N={args.n_particles} ===")
+    print(f"Physics: kn={args.kn:.2e} N/m, kn_wall={args.kn_wall:.2e} N/m, mu={args.mu}, mu_side={args.mu_side}, "
+          f"zeta={args.damp_ratio}, bg_damp={args.bg_damp_fall}->{args.bg_damp} s^-1 @ {args.t_damp_switch}s, dt={args.dt:.2e}s")
 
-    specs, r_bounds, d_eqs, volumes = build_particle_specs(
+    specs, r_bounds, d_eqs, volumes, vol_covs = build_particle_specs(
         group=args.group,
         clump_npz=args.clump_npz,
         n_particles=args.n_particles,
@@ -228,22 +313,53 @@ def main():
     )
     avg_spheres = float(np.mean([s["n_spheres"] for s in specs]))
     total_spheres = int(np.sum([s["n_spheres"] for s in specs]))
-    print(f"Particle specs built: avg_spheres={avg_spheres:.2f}, total_spheres={total_spheres}, V_solid={volumes.sum()*1e6:.3f} cm^3")
+    masses = np.array([s["mass"] for s in specs], dtype=np.float64)
+    print(f"Particle specs built: avg_spheres={avg_spheres:.2f}, total_spheres={total_spheres}, "
+          f"V_nominal={volumes.sum()*1e6:.4f} cm^3, mean_vol_cov={vol_covs.mean()*100:.2f}%")
 
     box_x, box_y = 0.015, 0.015
+    use_shared = (not args.no_shared_placement) and os.path.exists(args.real_npz) and os.path.exists(args.virtual_npz)
+    if use_shared:
+        r_bounds_place = compute_shared_placement_r_bounds(
+            args.n_particles, args.seed, args.real_npz, args.virtual_npz
+        )
+    else:
+        r_bounds_place = r_bounds.copy()
+
     init_pos, z_top = generate_non_overlapping_initial_positions(
-        r_bounds, box_x=box_x, box_y=box_y, seed=args.seed
+        r_bounds_place, box_x=box_x, box_y=box_y, seed=args.seed
     )
-    init_quat = random_unit_quaternions(args.n_particles, seed=args.seed + 100)
-    print(f"Initial non-overlapping placement: z_max={z_top*1000:.1f} mm")
+    init_quat = random_unit_quaternions(args.n_particles, seed=quat_seed)
+    clear_report = verify_zero_initial_penetration(specs, init_pos, init_quat, box_x=box_x, box_y=box_y)
+    z0_mass_weighted_mm = float(np.sum(masses * init_pos[:, 2]) / np.sum(masses) * 1000.0)
+    print(f"Initial placement verified ZERO penetration (shared={use_shared}): "
+          f"z_max={z_top*1000:.1f} mm, z0_mass_weighted={z0_mass_weighted_mm:.2f} mm, "
+          f"min_wall_clr={clear_report['min_wall_clearance_mm']:.4f} mm, "
+          f"min_pair_clr={clear_report['min_pair_bound_clearance_mm']:.4f} mm")
+
+    # Save exact initial state for 100% reproducibility
+    np.savez(
+        os.path.join(args.output_dir, "initial_state.npz"),
+        init_pos=init_pos,
+        init_quat_xyzw=init_quat,
+        d_eqs=d_eqs,
+        volumes=volumes,
+        masses=masses,
+        r_bounds=r_bounds,
+        r_bounds_place=r_bounds_place,
+        seed=np.int64(args.seed),
+        quat_seed=np.int64(quat_seed),
+        shared_placement=np.bool_(use_shared),
+    )
 
     # Configure DEME GPU Solver
     sim = DEME.DEMSolver()
     sim.SetVerbosity("WARNING")
     sim.SetOutputFormat("CSV")
-    sim.SetOutputContent(["ABSV", "XYZ", "QUAT"])
+    sim.SetOutputContent(["ABSV", "XYZ", "QUAT", "VEL", "ANG_VEL"])
     sim.SetContactOutputFormat("CSV")
     sim.SetContactOutputContent(["OWNER", "FORCE", "NORMAL", "POINT", "CNT_TYPE"])
+    sim.EnableContactWildcardOutput()
     sim.SetErrorOutVelocity(50.0)
     sim.SetGravitationalAcceleration([0.0, 0.0, -9.8])
     sim.SetInitTimeStep(args.dt)
@@ -252,11 +368,14 @@ def main():
     sim.SetExpandSafetyAdder(0.00025)
     sim.DisableJitifyClumpTemplates()
 
-    # Load exact Wei et al. (2018) linear contact model
+    # Load exact Wei et al. (2018) linear contact model with exact mechanical wildcard outputs
     fm = sim.DefineContactForceModel(open(force_model_path, "r", encoding="utf-8").read())
     fm.SetMustHaveMatProp({"kn", "ks"})
     fm.SetMustPairwiseMatProp({"mu", "damp_ratio"})
-    fm.SetPerContactWildcards({"delta_tan_x", "delta_tan_y", "delta_tan_z"})
+    fm.SetPerContactWildcards({
+        "delta_tan_x", "delta_tan_y", "delta_tan_z",
+        "fn_e_out", "fn_d_out", "ft_mag_out", "is_sliding_out", "overlap_out",
+    })
 
     mat_p = sim.LoadMaterial({"kn": args.kn, "ks": args.kn, "mu": args.mu, "damp_ratio": args.damp_ratio})
     mat_floor = sim.LoadMaterial({"kn": args.kn_wall, "ks": args.kn_wall, "mu": args.mu, "damp_ratio": args.damp_ratio})
@@ -280,9 +399,7 @@ def main():
     batch = sim.AddClumps(templates, init_pos.tolist())
     batch.SetFamily(0)
 
-    # Analytical walls:
-    # Floor (Z=0, family 10), Left wall (X=0, family 11), Front/Back walls (Y=0, Y=15mm, family 12),
-    # Removable Right gate wall (X=15mm, family 20)
+    # Analytical walls
     bc_floor = sim.AddBCPlane([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], mat_floor)
     bc_floor.SetFamily(10)
     bc_left = sim.AddBCPlane([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], mat_side)
@@ -293,15 +410,13 @@ def main():
     bc_y1.SetFamily(12)
     bc_gate = sim.AddBCPlane([box_x, 0.0, 0.0], [-1.0, 0.0, 0.0], mat_side)
     bc_gate.SetFamily(20)
-    # Far right stop wall at X=0.45 m just in case
     bc_far = sim.AddBCPlane([0.45, 0.0, 0.0], [-1.0, 0.0, 0.0], mat_side)
     bc_far.SetFamily(13)
 
-    # Fix all boundary wall families in space!
     for wall_fam in (10, 11, 12, 13, 20):
         sim.SetFamilyFixed(wall_fam)
 
-    # Smooth two-stage velocity damping: light during initial free fall, quasi-static during settling & collapse
+    # Smooth two-stage velocity damping: light during free fall, quasi-static during settling & collapse
     if args.bg_damp > 0.0:
         c_fall = float(args.bg_damp_fall)
         c_qs = float(args.bg_damp)
@@ -310,42 +425,46 @@ def main():
         sim.AddFamilyPrescribedAcc(0, f"{expr} * vX", f"{expr} * vY", f"{expr} * vZ")
         sim.AddFamilyPrescribedAngAcc(0, f"{expr} * omgBarX", f"{expr} * omgBarY", f"{expr} * omgBarZ")
 
-    # Create inspector for kinetic energy & velocity monitoring
+    # Inspectors for total kinetic energy (trans + rot), max sub-sphere speed, max Z
     insp_ke = sim.CreateInspector("clump_kinetic_energy")
     insp_vmax = sim.CreateInspector("clump_max_absv")
     insp_zmax = sim.CreateInspector("clump_max_z")
 
-    # Domain bounds (plenty of room for deposition & runout)
-    z_dom = max(0.32, z_top + 0.04)
+    z_dom = max(0.75, z_top + 0.05)
     sim.InstructBoxDomainDimension([-0.005, 0.46], [-0.005, box_y + 0.005], [-0.005, z_dom])
     sim.InstructBoxDomainBoundingBC("none", mat_side)
-    # Tune spatial bin size (~1.5x median sub-sphere diameter) for fast broad-phase on GPU
     all_r = np.concatenate([s["radii"] for s in specs])
     bin_size = float(np.clip(2.2 * np.median(all_r), 0.0008, 0.003))
     sim.SetInitBinSize(bin_size)
 
     sim.Initialize()
     sim.SetOwnerOriQ(0, init_quat.tolist())
+    # Export initial clump snapshot right after orientation assignment
+    sim.WriteClumpFile(os.path.join(args.output_dir, "initial_clumps.csv"))
+
     t_init = time.perf_counter() - t_start
-    print(f"DEME initialized on GPU in {t_init:.2f}s (bin_size={bin_size*1000:.2f} mm)")
+    print(f"DEME initialized on GPU in {t_init:.2f}s (bin_size={bin_size*1000:.2f} mm, z_dom={z_dom*1000:.1f} mm)")
 
     if args.benchmark_only:
         t_b0 = time.perf_counter()
         sim.DoDynamicsThenSync(0.01)
         t_b1 = time.perf_counter() - t_b0
-        print(f"BENCHMARK: 0.01s ({int(0.01/args.dt)} steps) took {t_b1:.2f}s -> est 0.45s = {t_b1*45/60:.2f} min")
+        sim.WriteClumpFile(os.path.join(args.output_dir, "bench_clumps.csv"))
+        sim.WriteContactFile(os.path.join(args.output_dir, "bench_contacts.csv"))
+        print(f"BENCHMARK: 0.01s ({int(0.01/args.dt)} steps) took {t_b1:.2f}s")
         print(f"  vmax={insp_vmax.GetValue():.4f} m/s, zmax={insp_zmax.GetValue()*1000:.1f} mm, KE={insp_ke.GetValue():.3e} J")
         return
 
     # ==========================================
-    # PHASE A: Gravity Deposition to Static Equilibrium
+    # PHASE A: Gravity Deposition to Strict Multi-Checkpoint Equilibrium
     # ==========================================
     print("\n--- Phase A: Gravity Deposition ---")
-    dep_log = []
+    dep_rows = []
     chunk = 0.025
     t_sim = 0.0
     t_a0 = time.perf_counter()
-    settled = False
+    dep_converged = False
+    dep_consec = 0
     while t_sim < args.t_deposit - 1e-9:
         step_t = min(chunk, args.t_deposit - t_sim)
         sim.DoDynamicsThenSync(step_t)
@@ -354,42 +473,62 @@ def main():
         ke = float(insp_ke.GetValue())
         zmax = float(insp_zmax.GetValue())
         avg_c = float(sim.GetAvgSphContacts())
-        dep_log.append((t_sim, vmax, ke, zmax, avg_c))
+        wall_s = time.perf_counter() - t_a0
+
+        is_quiet = (t_sim >= args.t_damp_switch + 0.10) and (vmax < args.vmax_tol) and (ke < args.ke_tol)
+        dep_consec = (dep_consec + 1) if is_quiet else 0
+        dep_rows.append({
+            "t_s": round(t_sim, 6),
+            "wall_s": round(wall_s, 3),
+            "vmax_mps": vmax,
+            "ke_J": ke,
+            "zmax_mm": zmax * 1000.0,
+            "avg_sph_contacts": avg_c,
+            "quiet_consec": dep_consec,
+        })
         print(
-            f"  [Dep] t={t_sim:5.3f}s | wall={time.perf_counter()-t_a0:5.1f}s | "
-            f"vmax={vmax:7.4f} m/s | KE={ke:.2e} J | z_max={zmax*1000:5.1f} mm | avg_cnt={avg_c:.2f}"
+            f"  [Dep] t={t_sim:5.3f}s | wall={wall_s:5.1f}s | "
+            f"vmax={vmax*1000:6.2f} mm/s | KE={ke:.2e} J | z_max={zmax*1000:5.1f} mm | "
+            f"avg_cnt={avg_c:.2f} | ok={dep_consec}/{args.consec_checks}",
+            flush=True,
         )
-        # Equilibrium criterion after free-fall & damping switch (t >= t_damp_switch + 0.10s)
-        if t_sim >= args.t_damp_switch + 0.10 and vmax < 0.015 and ke < 5e-7:
-            settled = True
-            print(f"  -> Deposition reached static equilibrium at t={t_sim:.3f}s!")
+        if dep_consec >= args.consec_checks:
+            dep_converged = True
+            print(f"  -> Deposition CONVERGED ({args.consec_checks} consecutive checkpoints) at t={t_sim:.3f}s!")
             break
 
+    if not dep_converged:
+        print(f"  -> WARNING: Deposition reached max time t={t_sim:.3f}s without meeting convergence criteria!")
+
+    write_history_csv(
+        os.path.join(args.output_dir, "deposition_history.csv"),
+        dep_rows,
+        ["t_s", "wall_s", "vmax_mps", "ke_J", "zmax_mm", "avg_sph_contacts", "quiet_consec"],
+    )
     dep_clump_csv = os.path.join(args.output_dir, "deposited_clumps.csv")
     dep_contact_csv = os.path.join(args.output_dir, "deposited_contacts.csv")
     sim.WriteClumpFile(dep_clump_csv)
     sim.WriteContactFile(dep_contact_csv)
 
-    # Compute settled column height H0 and initial porosity n0
-    import pandas as pd
     df_dep = pd.read_csv(dep_clump_csv)
     z_dep = df_dep["Z"].values
-    # Robust top height: 98th percentile + mean equivalent radius (or exact max top surface)
     h0_max = float(np.max(z_dep + 0.5 * d_eqs))
     h0_p98 = float(np.percentile(z_dep, 98) + 0.5 * np.mean(d_eqs))
-    # Bulk porosity over middle core [10% H0, 85% H0] and full column [0, H0_p98]
     v_solid = float(volumes.sum())
     n0_full = 1.0 - v_solid / (box_x * box_y * h0_p98)
-    print(f"Deposited column: H0_p98={h0_p98*1000:.2f} mm (H0_max={h0_max*1000:.2f} mm), initial porosity n0={n0_full:.4f}")
+    print(f"Deposited column: H0_p98={h0_p98*1000:.2f} mm (H0_max={h0_max*1000:.2f} mm), n0_full_nom={n0_full:.4f}")
 
     # ==========================================
-    # PHASE B: Instantaneous Right-Wall Removal & Collapse
+    # PHASE B: Instantaneous Right-Wall Removal & Collapse to Strict Equilibrium
     # ==========================================
     print("\n--- Phase B: Instantaneous Wall Removal & Granular Collapse ---")
     sim.DisableContactBetweenFamilies(0, 20)
-    col_log = []
+    col_rows = []
     t_col = 0.0
     t_b0 = time.perf_counter()
+    col_converged = False
+    col_consec = 0
+    prev_zmax_mm = None
     while t_col < args.t_collapse - 1e-9:
         step_t = min(chunk, args.t_collapse - t_col)
         sim.DoDynamicsThenSync(step_t)
@@ -397,54 +536,112 @@ def main():
         vmax = float(insp_vmax.GetValue())
         ke = float(insp_ke.GetValue())
         zmax = float(insp_zmax.GetValue())
+        zmax_mm = zmax * 1000.0
+        dzmax_mm = 0.0 if prev_zmax_mm is None else abs(zmax_mm - prev_zmax_mm)
+        prev_zmax_mm = zmax_mm
         avg_c = float(sim.GetAvgSphContacts())
-        col_log.append((t_col, vmax, ke, zmax, avg_c))
+        wall_s = time.perf_counter() - t_b0
+
+        # Require t_col >= 0.30s, vmax < tol, ke < tol, and crest height stability dzmax < 0.05 mm per 0.025s
+        is_quiet = (t_col >= 0.30) and (vmax < args.vmax_tol) and (ke < args.ke_tol) and (dzmax_mm < 0.05)
+        col_consec = (col_consec + 1) if is_quiet else 0
+        col_rows.append({
+            "t_col_s": round(t_col, 6),
+            "wall_s": round(wall_s, 3),
+            "vmax_mps": vmax,
+            "ke_J": ke,
+            "zmax_mm": zmax_mm,
+            "dzmax_mm": dzmax_mm,
+            "avg_sph_contacts": avg_c,
+            "quiet_consec": col_consec,
+        })
         print(
-            f"  [Col] t={t_col:5.3f}s | wall={time.perf_counter()-t_b0:5.1f}s | "
-            f"vmax={vmax:7.4f} m/s | KE={ke:.2e} J | z_max={zmax*1000:5.1f} mm | avg_cnt={avg_c:.2f}",
+            f"  [Col] t={t_col:5.3f}s | wall={wall_s:5.1f}s | "
+            f"vmax={vmax*1000:6.2f} mm/s | KE={ke:.2e} J | "
+            f"z_max={zmax_mm:5.1f} mm | avg_cnt={avg_c:.2f} | ok={col_consec}/{args.consec_checks}",
             flush=True,
         )
-        if t_col >= 0.25 and vmax < 0.015 and ke < 5e-7:
-            print(f"  -> Collapse reached static equilibrium at t_col={t_col:.3f}s!")
+        if col_consec >= args.consec_checks:
+            col_converged = True
+            print(f"  -> Collapse CONVERGED ({args.consec_checks} consecutive checkpoints) at t_col={t_col:.3f}s!")
             break
 
+    if not col_converged:
+        print(f"  -> WARNING: Collapse reached max time t_col={t_col:.3f}s without meeting convergence criteria!")
+
+    write_history_csv(
+        os.path.join(args.output_dir, "collapse_history.csv"),
+        col_rows,
+        ["t_col_s", "wall_s", "vmax_mps", "ke_J", "zmax_mm", "dzmax_mm", "avg_sph_contacts", "quiet_consec"],
+    )
     final_clump_csv = os.path.join(args.output_dir, "collapsed_clumps.csv")
     final_contact_csv = os.path.join(args.output_dir, "collapsed_contacts.csv")
     sim.WriteClumpFile(final_clump_csv)
     sim.WriteContactFile(final_contact_csv)
 
-    # Save exact metadata & particle sizes/volumes for Phase 3 analysis
+    # Save exact per-particle metadata & moi for independent KE & true-subsphere analysis
     np.savez(
         os.path.join(args.output_dir, "particle_meta.npz"),
         d_eqs=d_eqs,
         volumes=volumes,
+        masses=masses,
+        vol_coverages=vol_covs,
+        moi=np.array([s["moi"] for s in specs], dtype=np.float64),
         r_bounds=r_bounds,
+        r_bounds_place=r_bounds_place,
         n_spheres=np.array([s["n_spheres"] for s in specs], dtype=np.int32),
         template_ids=np.array([s["template_id"] for s in specs], dtype=np.int32),
+        seed=np.int64(args.seed),
+        quat_seed=np.int64(quat_seed),
     )
 
+    dep_last = dep_rows[-1]
+    col_last = col_rows[-1]
     summary = {
         "group": args.group,
+        "seed": args.seed,
+        "quat_seed": quat_seed,
+        "shared_initial_placement": use_shared,
         "n_particles": args.n_particles,
         "avg_spheres_per_clump": avg_spheres,
         "total_spheres": total_spheres,
+        "mean_template_vol_coverage": float(vol_covs.mean()),
         "kn": args.kn,
         "kn_wall": args.kn_wall,
         "mu": args.mu,
         "mu_side": args.mu_side,
         "damp_ratio": args.damp_ratio,
+        "bg_damp_fall": args.bg_damp_fall,
         "bg_damp": args.bg_damp,
+        "t_damp_switch": args.t_damp_switch,
         "dt": args.dt,
+        "vmax_tol_mps": args.vmax_tol,
+        "ke_tol_J": args.ke_tol,
+        "consec_checks_required": args.consec_checks,
+        "z0_mass_weighted_mm": z0_mass_weighted_mm,
+        "z0_max_mm": z_top * 1000.0,
+        "initial_clearance": clear_report,
         "t_deposit_used": t_sim,
+        "t_deposit_max": args.t_deposit,
+        "deposit_converged": dep_converged,
+        "deposit_stop_reason": "converged" if dep_converged else "max_time_reached",
+        "deposit_final_vmax_mps": dep_last["vmax_mps"],
+        "deposit_final_ke_J": dep_last["ke_J"],
         "t_collapse_used": t_col,
+        "t_collapse_max": args.t_collapse,
+        "collapse_converged": col_converged,
+        "collapse_stop_reason": "converged" if col_converged else "max_time_reached",
+        "collapse_final_vmax_mps": col_last["vmax_mps"],
+        "collapse_final_ke_J": col_last["ke_J"],
         "H0_p98_mm": h0_p98 * 1000.0,
         "H0_max_mm": h0_max * 1000.0,
-        "porosity_n0": n0_full,
+        "porosity_n0_full_nominal": n0_full,
         "wall_time_total_s": time.perf_counter() - t_start,
     }
     with open(os.path.join(args.output_dir, "run_summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
-    print(f"\nCompleted {args.group} simulation in {summary['wall_time_total_s']:.1f}s! Summary saved to {args.output_dir}/run_summary.json")
+    print(f"\nCompleted {args.group} (seed={args.seed}) in {summary['wall_time_total_s']:.1f}s | "
+          f"dep={summary['deposit_stop_reason']} ({t_sim:.3f}s), col={summary['collapse_stop_reason']} ({t_col:.3f}s)")
 
 
 if __name__ == "__main__":
